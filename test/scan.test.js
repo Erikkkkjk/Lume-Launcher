@@ -222,11 +222,159 @@ test('artCache guarda appid achado + tiny_image e reconstrói a cadeia', () => {
   const items = JSON.parse(fx('storesearch-zzz.json')).items;
   const match = S.pickSteamSearchMatch('ZZZ', items);
   const entry = G.artCacheEntry(match, 123);
-  assert.deepEqual(entry, { appid: '4162040', name: 'Zenless Zone Zero',
-    tinyImage: match.tinyImage, headerImage: '', at: 123 });
+  assert.equal(entry.appid, '4162040');
+  assert.equal(entry.tinyImage, match.tinyImage);
+  assert.equal(entry.complete, true); // tiny_image com hash = arte completa
+  assert.equal(entry.at, 123);
   const art = G.steamArtFromCache(entry);
   assert.equal(art.appid, '4162040');
   assert.match(art.coverCandidates[0], /\/[0-9a-f]+\/library_600x900_2x\.jpg$/);
   assert.equal(G.artCacheEntry(null), null);
   assert.equal(G.steamArtFromCache({ missAt: 1 }), null);
+});
+
+// ---------- v0.4.5: Hydra fora das pastas conhecidas, cache de arte, ícone ----------
+function fakeFsFromTree(tree) {
+  const norm = p => String(p).replace(/\\+$/, '').toLowerCase();
+  const index = new Map();
+  const walk = (node, prefix) => {
+    index.set(norm(prefix), node);
+    for (const [name, child] of Object.entries(node)) {
+      const full = prefix.endsWith('\\') ? prefix + name : `${prefix}\\${name}`;
+      if (child && typeof child === 'object') walk(child, full);
+      else index.set(norm(full), child);
+    }
+  };
+  for (const [root, node] of Object.entries(tree)) walk(node, root);
+  return {
+    readdirSync(dir) {
+      const node = index.get(norm(dir));
+      if (!node || typeof node !== 'object') throw new Error('ENOENT');
+      return Object.entries(node).map(([name, child]) => ({
+        name, isDirectory: () => Boolean(child && typeof child === 'object'),
+        isFile: () => !(child && typeof child === 'object'),
+      }));
+    },
+    statSync(p) {
+      const node = index.get(norm(p));
+      if (node === undefined) throw new Error('ENOENT');
+      return { size: typeof node === 'number' ? node : 0,
+        isDirectory: () => Boolean(node && typeof node === 'object') };
+    },
+    readFileSync(p) {
+      const node = index.get(norm(p));
+      if (node === undefined || typeof node === 'object') throw new Error('ENOENT');
+      return '';
+    },
+    existsSync: p => index.has(norm(p)),
+  };
+}
+test('varredura ampla: Hydra no C:, Downloads\\Hydra, raiz e perfil; sistema fora', () => {
+  const tree = JSON.parse(fx('hydra-tree.json'));
+  const fake = fakeFsFromTree(tree);
+  const found = S.scanDriveRoots({
+    env: { USERPROFILE: 'C:\\Users\\Erik' }, drives: ['C', 'D'], fsImpl: fake,
+  });
+  const names = found.map(g => g.name);
+  // Moon Sweepers (pasta MoonSweepers dentro de C:\Hydra) é O caso do Erik.
+  assert.ok(names.includes('Moon Sweepers'), names.join(', '));
+  const moon = found.find(g => g.name === 'Moon Sweepers');
+  assert.equal(moon.installLocation, 'C:\\Hydra\\MoonSweepers');
+  assert.match(moon.executable, /MoonSweepers\.exe$/);
+  assert.ok(moon.signals.includes('exe-casa-com-nome'));
+  assert.ok(names.includes('Stardew Valley')); // C:\Downloads\Hydra\...
+  assert.ok(names.includes('Hades')); // C:\Games\...
+  assert.ok(names.includes('Celeste')); // C:\MeusJogos\... (pasta qualquer)
+  assert.ok(names.includes('Vampire Survivors')); // jogo na raiz do disco
+  assert.ok(names.includes('Terraria')); // %USERPROFILE%\Games
+  assert.ok(names.includes('ELDEN RING')); // D:\Jogos, exe em Game\
+  // Sistema/utilitário/loja não poluem:
+  for (const bad of ['CapCut', 'FotoPro', 'Counter-Strike Global Offensive',
+    'Jogo Escondido', 'Jogo Apagado', 'Hydra', 'System32']) {
+    assert.ok(!names.includes(bad), `${bad} não devia entrar: ${names.join(', ')}`);
+  }
+});
+test('varredura ampla: remoção lembrada vale e rescan aceita sinal forte', () => {
+  const tree = JSON.parse(fx('hydra-tree.json'));
+  const fake = fakeFsFromTree(tree);
+  const env = { USERPROFILE: 'C:\\Users\\Erik' };
+  const first = S.scanDriveRoots({ env, drives: ['C'], fsImpl: fake });
+  const moon = first.find(g => g.name === 'Moon Sweepers');
+  const removed = [S.removedKey(moon)];
+  const second = S.scanDriveRoots({ env, drives: ['C'], fsImpl: fake, removed });
+  assert.ok(!second.some(g => g.name === 'Moon Sweepers'));
+  // replaceScanGames: candidato Hydra (fora de pasta conhecida) com
+  // sinais fica; aleatório sem sinais em Program Files continua fora.
+  const roots = S.knownGameFolderRoots(env);
+  const out = S.replaceScanGames([], [...first,
+    { id: 'scan:x', source: 'scan', name: 'FotoPro',
+      installLocation: 'C:\\Program Files\\FotoPro',
+      executable: 'C:\\Program Files\\FotoPro\\FotoPro.exe' },
+  ], { roots, env });
+  assert.ok(out.some(g => g.name === 'Moon Sweepers'));
+  assert.ok(!out.some(g => g.name === 'FotoPro'));
+});
+test('nome limpo e match sem espaços: MoonSweepers casa Moon Sweepers', () => {
+  assert.equal(S.cleanGameFolderName('MoonSweepers'), 'Moon Sweepers');
+  assert.equal(S.cleanGameFolderName('Stardew.Valley.v1.6-FitGirl'), 'Stardew Valley');
+  assert.equal(S.cleanGameFolderName('Hades [CODEX]'), 'Hades');
+  const items = [{ id: 1234560, name: 'Moon Sweepers', type: 'app',
+    tiny_image: 'https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/1234560/0123456789abcdef0123456789abcdef01234567/capsule_231x87.jpg' }];
+  assert.equal(S.pickSteamSearchMatch('MoonSweepers', items).appid, '1234560');
+  assert.equal(S.pickSteamSearchMatch('moonsweepers', items).appid, '1234560');
+  assert.ok(S.searchNameVariants('MoonSweepers').includes('Moon Sweepers'));
+});
+test('cache de arte: falha e acerto sem hash são invalidados p/ retry', () => {
+  const now = 1000000000000;
+  // Miss antigo (bloqueava 7 dias na v0.4.4): retry imediato.
+  assert.equal(G.artCacheState({ missAt: now - 1000 }, now).shouldRetry, true);
+  // Acerto só com appid, sem URL com hash (ZZZ preso no placeholder): retry.
+  const incomplete = { appid: '4162040', name: 'Zenless Zone Zero', at: now - 1000 };
+  assert.equal(G.artCacheState(incomplete, now).status, 'incomplete');
+  assert.equal(G.steamArtNeedsRetry(incomplete, now), true);
+  // Acerto completo com hash: vale.
+  const items = JSON.parse(fx('storesearch-zzz.json')).items;
+  const complete = G.artCacheEntry(S.pickSteamSearchMatch('ZZZ', items), now);
+  assert.equal(G.artCacheState(complete, now).shouldRetry, false);
+  // Invalidação em lote: miss some, incompleto fica marcado, completo fica.
+  const { cache, invalidated } = G.invalidateFailedArtCache({
+    'zenless zone zero': incomplete, hades: complete, celeste: { missAt: now },
+  }, now);
+  assert.ok(!('celeste' in cache));
+  assert.equal(cache['zenless zone zero'].retryArt, true);
+  assert.equal(cache['zenless zone zero'].appid, '4162040'); // reserva p/ conquistas
+  assert.equal(cache.hades, complete);
+  assert.deepEqual(invalidated.sort(), ['celeste', 'zenless zone zero']);
+  // Teto por sessão.
+  const tracker = G.createArtRetryTracker(2);
+  assert.ok(tracker.shouldAttempt('zzz'));
+  tracker.recordAttempt('zzz'); tracker.recordAttempt('zzz');
+  assert.equal(tracker.shouldAttempt('zzz'), false);
+  assert.ok(tracker.shouldAttempt('hades'));
+});
+test('capa 2:3 e ícone quadrado são cadeias diferentes (ZZZ)', () => {
+  const items = JSON.parse(fx('storesearch-zzz.json')).items;
+  const art = G.steamArtFromSearchMatch(S.pickSteamSearchMatch('Zenless Zone Zero', items));
+  assert.match(art.coverCandidates[0], /library_600x900_2x\.jpg$/);
+  assert.match(art.iconCandidates[0], /\/icon\.jpg$/);
+  assert.match(art.icon, /\/icon\.jpg$/);
+  assert.ok(art.iconCandidates.includes(items[0].tiny_image));
+  // appdetails traz header/capsule com hash próprios: entram no cache.
+  const details = G.parseSteamAppDetails(
+    JSON.parse(fx('steam-appdetails-zzz-dlc.json')), '4162040');
+  assert.equal(details.isDlc, false);
+  assert.deepEqual(details.dlcAppids, ['4162100']);
+  const entry = G.mergeArtCacheEntry(
+    { appid: '4162040', at: 1 }, G.artCacheEntry({ ...details, appid: '4162040' }, 2));
+  assert.match(entry.headerImage, /header\.jpg/);
+  assert.match(entry.capsuleImage, /capsule_616x353\.jpg/);
+  const art2 = G.steamArtFromCache(entry);
+  assert.ok(art2.headerCandidates.some(u => /\/a{40}\/header\.jpg/.test(u)));
+  assert.ok(art2.coverCandidates.some(u => /\/b{40}\/capsule_616x353\.jpg/.test(u)));
+});
+test('dedupe: loja vence scan do mesmo appid/nome sem espaços', () => {
+  const steam = [{ id: 'steam:1234560', source: 'steam', appid: '1234560', name: 'Moon Sweepers' }];
+  const scan = [{ id: 'scan:a', source: 'scan', appid: '1234560', name: 'MoonSweepers',
+    installLocation: 'C:\\Hydra\\MoonSweepers' }];
+  assert.deepEqual(S.dedupeGames([steam, scan]).map(g => g.id), ['steam:1234560']);
 });
