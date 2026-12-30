@@ -4,6 +4,7 @@ const {
   F9_VK, parseF9WatcherLine, createF9LineBuffer, createF9ToggleGate,
   canOpenOverlay, decideF9Toggle, buildF9WatcherScript,
   encodePowerShellCommand, buildF9WatcherCommand,
+  shouldRunF9Watcher, classifyF9WatcherFailure, createF9WatcherSupervisor,
 } = require('../src/lib/f9watcher');
 
 // Fixtures no formato exato que o script PowerShell imprime no stdout.
@@ -138,9 +139,139 @@ test('script: parâmetros são saneados (nada de injeção via opção)', () => 
 test('comando: powershell sem perfil, script em -EncodedCommand íntegro', () => {
   const { file, args, script } = buildF9WatcherCommand({ parentPid: 777 });
   assert.equal(file, 'powershell.exe');
-  assert.deepEqual(args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-EncodedCommand']);
-  const decoded = Buffer.from(args[3], 'base64').toString('utf16le');
+  assert.deepEqual(args.slice(0, -1),
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand']);
+  const decoded = Buffer.from(args[args.length - 1], 'base64').toString('utf16le');
   assert.equal(decoded, script);
-  assert.equal(encodePowerShellCommand(script), args[3]);
+  assert.equal(encodePowerShellCommand(script), args[args.length - 1]);
   assert.match(decoded, /\$parentPid = 777/);
+});
+
+// ---------- v0.4.5: sessão aguardando processo, gate rápido, supervisão ----------
+test('canOpenOverlay: sessão aguardando processo TAMBÉM abre overlay e roda observador', () => {
+  // O print do ZZZ: sessão ativa, processo ainda não achado, sem PID.
+  const waiting = { gameId: 'steam:4162040', finishing: false, pid: null, state: 'waiting' };
+  assert.equal(canOpenOverlay(waiting), true);
+  assert.equal(shouldRunF9Watcher(waiting), true);
+  assert.equal(canOpenOverlay({ gameId: 'steam:1', state: 'running', pid: 420 }), true);
+  assert.equal(canOpenOverlay({ gameId: 'steam:1', state: 'ended' }), false);
+  assert.equal(canOpenOverlay({ gameId: 'steam:1', state: 'notfound' }), false);
+  assert.equal(shouldRunF9Watcher(null), false);
+  assert.equal(shouldRunF9Watcher({ gameId: 'steam:1', finishing: true, state: 'waiting' }), false);
+
+  const gate = createF9ToggleGate({ windowMs: 500 });
+  assert.deepEqual(decideF9Toggle({ session: waiting, source: 'watcher', now: 1000, gate }),
+    { toggle: true, reason: 'ok' });
+});
+
+test('gate: abrir e fechar rápido (com UP no meio) funciona; duplicata não', () => {
+  const gate = createF9ToggleGate({ windowMs: 500 });
+  assert.equal(gate.tryAccept('watcher', 1000), true); // abriu
+  gate.noteUp(1100); // soltou
+  assert.equal(gate.tryAccept('watcher', 1250), true); // fechou rápido
+  gate.noteUp(1350);
+  // Duplicata atrasada da outra fonte logo após o fechamento: dedupe.
+  assert.equal(gate.tryAccept('globalShortcut', 1400), false);
+  // Aperto novo depois do dedupe, mesmo sem silêncio de 500ms: vale.
+  assert.equal(gate.tryAccept('watcher', 1600), true);
+});
+
+test('decideF9Toggle: UP registra subida sem alternar nem consumir aperto', () => {
+  const gate = createF9ToggleGate({ windowMs: 500 });
+  const session = { gameId: 'steam:1', state: 'waiting' };
+  assert.deepEqual(decideF9Toggle({ session, source: 'watcher', now: 1000, gate }),
+    { toggle: true, reason: 'ok' });
+  assert.deepEqual(decideF9Toggle({ session, source: 'watcher', now: 1100, gate, eventType: 'up' }),
+    { toggle: false, reason: 'key-up' });
+  assert.deepEqual(decideF9Toggle({ session, source: 'watcher', now: 1250, gate }),
+    { toggle: true, reason: 'ok' });
+  // Duplicata do mesmo aperto pela outra fonte continua barrada.
+  assert.deepEqual(decideF9Toggle({ session, source: 'globalShortcut', now: 1280, gate }),
+    { toggle: false, reason: 'debounced' });
+});
+
+test('parser/buffer: heartbeat e linha de erro do observador', () => {
+  assert.deepEqual(parseF9WatcherLine('LUME_F9_ALIVE'), { type: 'alive' });
+  assert.deepEqual(parseF9WatcherLine('LUME_F9_ERROR Add-Type falhou: acesso negado'),
+    { type: 'error', message: 'Add-Type falhou: acesso negado' });
+  const buffer = createF9LineBuffer();
+  const events = buffer.push('LUME_F9_READY\r\nLUME_F9_ALIVE\r\nLUME_F9_DOWN\r\n');
+  assert.deepEqual(events.map(e => e.type), ['ready', 'alive', 'down']);
+});
+
+test('script v0.4.5: stdout sem buffering, heartbeat e erro sem morrer em silêncio', () => {
+  const script = buildF9WatcherScript({ parentPid: 4242 });
+  assert.match(script, /StreamWriter\(\[Console\]::OpenStandardOutput\(\)\)/);
+  assert.match(script, /\$writer\.AutoFlush = \$true/);
+  assert.match(script, /\[Console\]::SetOut\(\$writer\)/);
+  assert.match(script, /LUME_F9_ALIVE/);
+  assert.match(script, /LUME_F9_ERROR Add-Type falhou/);
+  // Erro no loop emite e continua (não é mais ErrorActionPreference Stop).
+  assert.match(script, /\$ErrorActionPreference = 'Continue'/);
+  assert.doesNotMatch(script, /ErrorActionPreference = 'Stop'/);
+});
+
+test('supervisão: classifica morte do observador e decide reinício', () => {
+  const missing = classifyF9WatcherFailure({
+    spawnError: Object.assign(new Error('spawn powershell.exe ENOENT'), { code: 'ENOENT' }),
+    sessionActive: true,
+  });
+  assert.equal(missing.kind, 'powershell-missing');
+  assert.equal(missing.shouldRestart, false);
+  assert.match(missing.watcherError, /powershell\.exe não encontrado/);
+
+  const addType = classifyF9WatcherFailure({
+    code: 1, stderr: 'LUME_F9_ERROR Add-Type falhou: compilação barrada', sessionActive: true,
+  });
+  assert.equal(addType.kind, 'addtype-failed');
+  assert.equal(addType.shouldRestart, false);
+  assert.match(addType.watcherError, /Add-Type/);
+
+  const early = classifyF9WatcherFailure({ code: 1, ready: false, runtimeMs: 500, attempts: 0, sessionActive: true });
+  assert.equal(early.kind, 'exited-early');
+  assert.equal(early.shouldRestart, true);
+  assert.equal(early.delayMs, 1000);
+  assert.match(early.watcherError, /Reiniciando o observador \(1\/3\)/);
+
+  const noSession = classifyF9WatcherFailure({ code: 1, ready: true, runtimeMs: 60000, sessionActive: false });
+  assert.equal(noSession.shouldRestart, false);
+
+  const exhausted = classifyF9WatcherFailure({ code: 1, ready: true, runtimeMs: 60000, attempts: 3, sessionActive: true });
+  assert.equal(exhausted.shouldRestart, false);
+});
+
+test('supervisor: ready/alive limpam erro, silêncio vira diagnóstico, exit reinicia com backoff', () => {
+  const sup = createF9WatcherSupervisor({ maxAttempts: 3, silenceMs: 15000 });
+  sup.noteStart(0);
+  assert.equal(sup.checkSilence(10000).silent, false);
+  const silent = sup.checkSilence(20000);
+  assert.equal(silent.silent, true);
+  assert.match(silent.watcherError, /não ficou pronto/);
+
+  sup.noteEvent({ type: 'ready' }, 21000);
+  assert.equal(sup.ready, true);
+  assert.equal(sup.watcherError, '');
+  sup.noteEvent({ type: 'alive' }, 26000);
+  assert.equal(sup.checkSilence(30000).silent, false);
+  assert.match(sup.checkSilence(50000).watcherError, /sem sinal de vida/);
+
+  const decision = sup.noteExit({ code: 1, sessionActive: true }, 51000);
+  assert.equal(decision.shouldRestart, true);
+  assert.equal(sup.attempts, 1);
+  assert.match(sup.watcherError, /Reiniciando/);
+  sup.reset();
+  assert.equal(sup.attempts, 0);
+  assert.equal(sup.watcherError, '');
+});
+
+test('supervisor: observador que viveu bastante não é loop de crash', () => {
+  const sup = createF9WatcherSupervisor({ maxAttempts: 1 });
+  sup.noteStart(0);
+  sup.noteEvent({ type: 'ready' }, 1000);
+  const first = sup.noteExit({ code: 1, sessionActive: true }, 120000);
+  assert.equal(first.shouldRestart, true);
+  sup.noteStart(121000);
+  sup.noteEvent({ type: 'ready' }, 122000);
+  const second = sup.noteExit({ code: 1, sessionActive: true }, 300000);
+  assert.equal(second.shouldRestart, true); // conta zerou pelo tempo vivo
 });
