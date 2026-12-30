@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell, globalShortcut, screen } = r
 const fs = require('fs');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
-const { parseLibraryFolders, scanSteamLibrary, scanEpicManifests } = require('./lib/games');
+const { parseLibraryFolders, scanSteamLibrary, scanEpic } = require('./lib/games');
 const { parsePresentMonCsv, summarizeFrames, performanceTips } = require('./lib/fps');
 
 const isWin = process.platform === 'win32';
@@ -12,7 +12,7 @@ let activeSession = null; // {gameId, startedAt, pid, processName, presentmon, f
 let overlayData = { visible: false, gameName: '', fps: null, frameMs: null, status: 'Nenhum jogo em sessão. Abra um jogo pelo launcher.', startedAt: null };
 
 const dataPath = () => path.join(app.getPath('userData'), 'lume-launcher-data.json');
-let store = { favorites: [], todos: {}, manualGames: [], sessions: [], lastFps: {}, achievements: {}, settings: { steamApiKey: '', steamId: '' } };
+let store = { favorites: [], todos: {}, manualGames: [], sessions: [], lastFps: {}, achievements: {}, steamMeta: {}, settings: { steamApiKey: '', steamId: '' } };
 function loadStore() {
   try { store = { ...store, ...JSON.parse(fs.readFileSync(dataPath(), 'utf8')) }; } catch {}
 }
@@ -169,6 +169,45 @@ function steamRootFromRegistry() {
     });
   });
 }
+function regQuery(key, value) {
+  return new Promise(resolve => {
+    if (!isWin) return resolve(null);
+    execFile('reg', ['query', key, '/v', value], { windowsHide: true }, (err, stdout) => {
+      if (err) return resolve(null);
+      const m = String(stdout).match(new RegExp(`${value}\\s+REG_(?:SZ|EXPAND_SZ)\\s+(.+)`, 'i'));
+      resolve(m ? m[1].trim().replace(/\//g, '\\') : null);
+    });
+  });
+}
+async function epicRegistryValues() {
+  const appDataPath = await regQuery('HKLM\\SOFTWARE\\WOW6432Node\\Epic Games\\EpicGamesLauncher', 'AppDataPath')
+    || await regQuery('HKLM\\SOFTWARE\\Epic Games\\EpicGamesLauncher', 'AppDataPath');
+  return { appDataPath, launcherPath: null };
+}
+// Nome/arte reais para jogos Steam cujo manifesto traz "appid_XXXX":
+// API pública da loja (sem chave), com cache local para não repetir.
+async function enrichSteamNames(list) {
+  const pending = list.filter(g => g.source === 'steam' && g.needsName);
+  for (const g of pending) {
+    const cached = store.steamMeta[g.appid];
+    if (cached && cached.name) { g.name = cached.name; if (cached.header) g.header = cached.header; continue; }
+    if (cached && cached.failedAt && Date.now() - cached.failedAt < 7 * 24 * 3600 * 1000) continue;
+    try {
+      const url = `https://store.steampowered.com/api/appdetails?appids=${g.appid}&filters=basic&cc=br&l=portuguese`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      const json = res.ok ? await res.json() : null;
+      const data = json && json[g.appid] && json[g.appid].success ? json[g.appid].data : null;
+      if (data && data.name) {
+        g.name = data.name;
+        if (data.header_image) g.header = data.header_image;
+        store.steamMeta[g.appid] = { name: data.name, header: data.header_image || '', at: Date.now() };
+      } else {
+        store.steamMeta[g.appid] = { failedAt: Date.now() };
+      }
+    } catch { store.steamMeta[g.appid] = { failedAt: Date.now() }; }
+  }
+  if (pending.length) saveStore();
+}
 async function scanGames() {
   const found = [];
   if (isWin) {
@@ -185,8 +224,8 @@ async function scanGames() {
       } catch {}
     }
     for (const lib of libraries) found.push(...scanSteamLibrary(lib));
-    const epicDir = path.join(process.env.ProgramData || 'C:\\ProgramData', 'Epic', 'EpicGamesLauncher', 'Data', 'Manifests');
-    found.push(...scanEpicManifests(epicDir));
+    found.push(...scanEpic(process.env, await epicRegistryValues()));
+    await enrichSteamNames(found);
   }
   const byId = new Map();
   for (const g of [...found, ...store.manualGames]) if (!byId.has(g.id)) byId.set(g.id, g);
@@ -341,7 +380,7 @@ function beginSession(game, knownPid) {
 function createMainWindow() {
   mainWin = new BrowserWindow({ width: 1280, height: 800, minWidth: 760, minHeight: 520, backgroundColor: '#070812',
     title: 'Lume Launcher', autoHideMenuBar: true,
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false } });
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false } });
   mainWin.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 function createOverlayWindow() {
@@ -349,7 +388,7 @@ function createOverlayWindow() {
   overlayWin = new BrowserWindow({ width: 340, height: 150, x: workArea.x + 18, y: workArea.y + 18,
     frame: false, transparent: true, resizable: false, movable: false, focusable: false,
     alwaysOnTop: true, skipTaskbar: true, show: false, hasShadow: false,
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false } });
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false } });
   overlayWin.setAlwaysOnTop(true, 'screen-saver');
   overlayWin.setIgnoreMouseEvents(true);
   overlayWin.loadFile(path.join(__dirname, 'renderer', 'overlay.html'));
