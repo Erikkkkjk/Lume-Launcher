@@ -35,3 +35,20 @@ test('sem dados: resumo null e dica honesta', () => {
   assert.equal(summarizeFrames([]), null);
   assert.match(performanceTips(null)[0], /indisponível/);
 });
+
+// ---------- v0.4.5: appdetails confirma DLC e traz arte com hash ----------
+test('appdetails: DLC com fullgame e arte exata da CDN nova', () => {
+  const { parseSteamAppDetails } = require('../src/lib/games');
+  const json = JSON.parse(fx('steam-appdetails-zzz-dlc.json'));
+  const base = parseSteamAppDetails(json, '4162040');
+  assert.equal(base.name, 'Zenless Zone Zero');
+  assert.equal(base.isDlc, false);
+  assert.match(base.headerImage, /\/a{40}\/header\.jpg/);
+  assert.match(base.capsuleImage, /capsule_616x353\.jpg/);
+  const dlc = parseSteamAppDetails(json, '4162100');
+  assert.equal(dlc.type, 'dlc');
+  assert.equal(dlc.isDlc, true);
+  assert.equal(dlc.parentAppid, '4162040');
+  assert.equal(parseSteamAppDetails({ 1: { success: false } }, '1'), null);
+  assert.equal(parseSteamAppDetails(null, '1'), null);
+});
