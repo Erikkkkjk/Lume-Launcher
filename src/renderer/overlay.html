@@ -1,0 +1,14 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'self'">
+<title>Overlay de FPS</title>
+<style>
+body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:#fff;background:transparent;overflow:hidden}
+.box{margin:6px;background:rgba(5,8,24,.72);border:1px solid rgba(255,255,255,.35);border-radius:18px;padding:13px 16px;backdrop-filter:blur(10px)}
+.top{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+#game{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#fps{font-size:38px;font-weight:800;line-height:1}#fps small{font-size:13px;color:#b9c2e8}
+#meta,#status{color:#cbd5ff;font-size:12px;margin-top:5px;overflow-wrap:anywhere}
+</style></head><body>
+<div class="box"><div class="top"><div id="game">Lume Launcher</div><div id="fps">— <small>FPS</small></div></div>
+<div id="meta">F9 fecha este overlay</div><div id="status">Nenhum jogo em sessão.</div></div>
+<script src="overlay.js"></script></body></html>
