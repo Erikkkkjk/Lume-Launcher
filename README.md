@@ -1,6 +1,6 @@
 # Lume Launcher — launcher global de jogos para Windows
 
-Launcher do Erik (v0.3.0, com **atualização automática** própria): visual estilo PS5, jogos lado a lado com animação ao passar o mouse/selecionar, fundo dinâmico com a arte do jogo, Steam + Epic + jogos manuais, afazeres por jogo, registro de sessões/tempo, overlay de FPS no **F9** e resumo de FPS da última sessão com dicas de desempenho.
+Launcher do Erik (v0.3.1, com **atualização automática** própria): visual estilo PS5 — home de Recentes com fileira de ícones que expandem e banner do jogo em tela cheia nítido, Biblioteca em grade de capas —, Steam + Epic + jogos de fora das lojas, afazeres por jogo, registro de sessões/tempo, overlay de FPS no **F9** e resumo de FPS da última sessão com dicas de desempenho.
 
 Tudo fica **só no seu PC**: sem conta, sem telemetria, sem notificações. Os dados (favoritos, afazeres, sessões, configurações) são salvos em JSON na pasta de dados do app (`%APPDATA%\lume-game-launcher\lume-launcher-data.json`).
 
@@ -26,12 +26,12 @@ O atualizador é próprio e leve — **não depende de instalador nem de GitHub 
 
 ### Detecção de jogos
 - **Steam:** lê o caminho no registro (`HKCU\Software\Valve\Steam`), o `steamapps\libraryfolders.vdf` (todas as bibliotecas/discos) e cada `appmanifest_*.acf`. Capas e arte de fundo vêm da CDN pública da Steam pelo appid (`library_600x900`, `header`, `library_hero`) — precisa de internet na primeira exibição; depois o cache do app ajuda.
-- **Epic:** lê os manifests `.item` em `C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests`. A Epic não expõe capa local de forma padronizada, então esses jogos mostram um placeholder bonito com o nome (melhoria futura: buscar arte online).
-- **Manual:** botão **+ Jogo manual** → escolha o `.exe`. Dá para remover depois sem apagar o jogo.
+- **Epic:** lê os manifests `.item` nas pastas derivadas do ambiente (`%ProgramData%`) e do registro do Epic Games Launcher, incluindo subpastas e jogos em outros drives; manifesto sem `DisplayName` usa o `AppName`, e jogo instalado com a flag de incompleto ligada não é mais descartado. A Epic não expõe capa local de forma padronizada, então esses jogos mostram um placeholder bonito com o nome (melhoria futura: buscar arte online).
+- **Fora das lojas:** botão **+ Jogo** → escolha o `.exe`. Dá para remover depois sem apagar o jogo.
 - Abrir: Steam usa `steam://rungameid/<appid>`, Epic usa a URI do Epic Games Launcher, manual abre o executável direto. O launcher minimiza ao abrir o jogo.
 
 ### Navegação
-Mouse (passar o mouse foca e expande o card, clique seleciona, clique duplo joga), setas ←/→, **Enter** joga, **F** favorita. Busca e filtros: Todos, Recentes, Favoritos, Steam, Epic, Manuais.
+Abas **Recentes** (só os últimos jogados, home estilo PS5 com painel de afazeres/FPS/conquistas), **Biblioteca** (grade com todos os jogos, sem painel lateral) e **Favoritos**. Filtros por loja (Steam/Epic/Fora das lojas) aparecem automaticamente só se houver jogo daquela biblioteca. Mouse (passar o mouse foca e expande sem cortar, clique seleciona, clique duplo joga), setas, **Enter** joga, **F** favorita, roda do mouse rola a fileira. Sem sessões ainda, Recentes mostra a biblioteca com um aviso discreto.
 
 ### Afazeres por jogo
 No painel do jogo, anote o que quer fazer na sessão (“terminar a missão X”). Fica salvo localmente por jogo e continua lá na próxima vez.
@@ -52,21 +52,21 @@ Recomendações para o overlay aparecer e medir bem:
 
 ### Conquistas
 - **Steam:** opcional. Em ⚙ Configurações, informe seu **SteamID64** e uma **chave gratuita da Steam Web API** (steamcommunity.com/dev/apikey), com o perfil de jogos público. A chave fica só no seu PC. **Nunca informe sua senha** — o app não pede e não precisa.
-- **Epic/manual:** a Epic não expõe suas conquistas por API pública, então nesta versão não há conquistas automáticas da Epic. Use os afazeres para acompanhar objetivos.
+- **Epic/fora das lojas:** a Epic não expõe suas conquistas por API pública, então nesta versão não há conquistas automáticas da Epic. Use os afazeres para acompanhar objetivos.
 
 ## Stack escolhida e por quê
 
 **Electron 35 + @electron/packager** (pasta portátil Windows x64) + **atualizador próprio** (manifesto `update.json` + `app.asar` em base64 no repositório, com conferência de SHA-256). A configuração do electron-builder e o workflow do GitHub Actions continuam no projeto como alternativa, mas a atualização não depende mais deles — as execuções do Actions ficaram presas na fila na conta nova, então o caminho leve e direto venceu.
 
 - Neste ambiente havia Node.js, mas **não** havia .NET SDK nem Rust/cargo instalados. WPF com `EnableWindowsTargeting` e Tauri com `cargo-xwin` exigiriam instalar toolchains pesados e ainda assim têm atritos de cross-compile (WPF/WinUI e WebView2 no Tauri).
-- Electron empacota o executável Windows de forma confiável a partir do Linux, e a interface PS5 (animações, blur, cards) é natural em HTML/CSS.
+- Electron empacota o executável Windows de forma confiável a partir do Linux, e a interface PS5 (animações, hero nítido, cards) é natural em HTML/CSS.
 - O preço é o tamanho: a pasta tem ~286 MB (runtime do Chromium). Para um launcher pessoal, é aceitável nesta v1; migrar para Tauri depois é um caminho de otimização.
 - O executável não é assinado (sem certificado pago), por isso o SmartScreen avisa. O pacote é gerado a partir do Linux com o @electron/packager; como a integração daqui só envia arquivos de texto ao repositório, a atualização viaja como `app.asar` em base64 (texto), e o ZIP completo é entregue direto ao Erik quando necessário.
 
-## Limitações conhecidas (v0.3.0)
+## Limitações conhecidas (v0.3.1)
 
 - Não foi testado em um Windows real pelo desenvolvedor (ambiente de build é Linux): detecção, F9 global, PresentMon e abertura via URIs precisam da sua validação no PC. Relate o que acontecer que ajustamos.
-- Capas da Epic/manuais são placeholders (sem arte automática ainda).
+- Capas da Epic/fora das lojas são placeholders (sem arte automática ainda).
 - Tempo de jogo conta apenas sessões abertas pelo launcher (não importa o histórico da Steam/Epic).
 - Conquistas automáticas só da Steam e só com chave + perfil público.
 - O overlay pode não aparecer em tela cheia exclusiva; use borderless.
