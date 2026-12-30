@@ -192,6 +192,131 @@ function evaluateManifest(currentVersion, manifest) {
   return 'update';
 }
 
+// ---------- Aplicação da atualização (troca + relançamento) ----------
+//
+// Até a v0.4.2 a troca era um script PowerShell desacoplado sem log e sem
+// confirmação de início: o app fechava e, se qualquer passo falhasse
+// (script barrado, cópia travada, erro antes do relançamento), o launcher
+// simplesmente não reabria e continuava na versão antiga, em silêncio
+// (bug real relatado pelo Erik na v0.4.1).
+//
+// O aplicador novo é um arquivo .cmd (sem política de execução do
+// PowerShell no caminho), lançado via `start` para nascer desacoplado do
+// processo do app, e segue regras duras:
+// - grava um marcador assim que começa (o app só fecha depois de ver o
+//   marcador; se o aplicador nem iniciar, o app continua aberto e avisa);
+// - espera o processo antigo encerrar de verdade (PID, com timeout);
+// - copia payload -> resources\app.asar com backup e retentativas,
+//   conferindo o tamanho final; se falhar, restaura o backup;
+// - RELANÇA o executável no final em TODOS os caminhos (sucesso, falha de
+//   cópia ou timeout) — nunca some;
+// - grava log (update-log.txt) e resultado (update-result.json) na pasta
+//   de dados; na próxima abertura o app lê o resultado e mostra o que
+//   aconteceu nas configurações, em pt-BR.
+//
+// Todos os caminhos chegam por variáveis de ambiente (LUME_UPDATE_*),
+// sempre entre aspas no script, então espaços e caracteres especiais nos
+// caminhos não quebram nada e nenhum caminho do usuário fica gravado no
+// arquivo do script. Esta função é pura (só gera o texto) para ser
+// testada sem Windows.
+function buildApplyBatchScript() {
+  return [
+    '@echo off',
+    'setlocal EnableExtensions',
+    'set "LOG=%LUME_UPDATE_LOG%"',
+    '>>"%LOG%" echo [%DATE% %TIME%] aplicador iniciado: de %LUME_UPDATE_FROM% para %LUME_UPDATE_TO% (pid antigo %LUME_UPDATE_PID%)',
+    'echo iniciado>"%LUME_UPDATE_MARKER%"',
+    'set /a WAITED=0',
+    ':waitloop',
+    'tasklist /FI "PID eq %LUME_UPDATE_PID%" /NH 2>nul | findstr /R /C:" %LUME_UPDATE_PID% " >nul',
+    'if errorlevel 1 goto exited',
+    'if %WAITED% GEQ 90 goto waittimeout',
+    'ping -n 2 127.0.0.1 >nul',
+    'set /a WAITED+=1',
+    'goto waitloop',
+    ':waittimeout',
+    '>>"%LOG%" echo processo antigo nao encerrou em 90s; seguindo mesmo assim (a copia tem retentativas)',
+    'goto copyphase',
+    ':exited',
+    '>>"%LOG%" echo processo antigo encerrado apos %WAITED%s',
+    ':copyphase',
+    'set "BACKUP=%LUME_UPDATE_TARGET%.bak"',
+    'set /a TRY=0',
+    'set "OK="',
+    ':copyloop',
+    'copy /Y "%LUME_UPDATE_TARGET%" "%BACKUP%" >nul 2>>"%LOG%"',
+    'if errorlevel 1 goto copyfail',
+    'copy /Y "%LUME_UPDATE_SOURCE%" "%LUME_UPDATE_TARGET%" >nul 2>>"%LOG%"',
+    'if errorlevel 1 goto copyfail',
+    'for %%A in ("%LUME_UPDATE_SOURCE%") do set "SRC_SIZE=%%~zA"',
+    'for %%A in ("%LUME_UPDATE_TARGET%") do set "DST_SIZE=%%~zA"',
+    'if not "%SRC_SIZE%"=="%DST_SIZE%" goto copyfail',
+    'set "OK=1"',
+    'goto donecopy',
+    ':copyfail',
+    'set /a TRY+=1',
+    'if %TRY% GEQ 30 goto donecopy',
+    'ping -n 2 127.0.0.1 >nul',
+    'goto copyloop',
+    ':donecopy',
+    'if defined OK goto success',
+    '>>"%LOG%" echo FALHA na troca apos %TRY% tentativas; restaurando o backup',
+    'if exist "%BACKUP%" copy /Y "%BACKUP%" "%LUME_UPDATE_TARGET%" >nul 2>>"%LOG%"',
+    '>"%LUME_UPDATE_RESULT%" echo {"status":"failed","from":"%LUME_UPDATE_FROM%","to":"%LUME_UPDATE_TO%","error":"copy-failed"}',
+    'goto relaunch',
+    ':success',
+    '>>"%LOG%" echo troca concluida na tentativa %TRY% (tamanho %DST_SIZE% bytes)',
+    '>"%LUME_UPDATE_RESULT%" echo {"status":"success","from":"%LUME_UPDATE_FROM%","to":"%LUME_UPDATE_TO%"}',
+    ':relaunch',
+    '>>"%LOG%" echo relancando o launcher',
+    'start "" "%LUME_UPDATE_EXE%"',
+    'if errorlevel 1 >>"%LOG%" echo AVISO: start retornou erro ao relancar',
+    'endlocal',
+    'exit /b 0',
+    '',
+  ].join('\r\n');
+}
+
+// Lê o update-result.json gravado pelo aplicador. Retorna null para
+// qualquer coisa fora do formato (arquivo ausente, cortado, editado).
+function parseUpdateResult(text) {
+  let raw = null;
+  try { raw = JSON.parse(String(text || '').trim()); } catch { return null; }
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.status !== 'success' && raw.status !== 'failed') return null;
+  const from = parseVersion(raw.from) ? String(raw.from) : null;
+  const to = parseVersion(raw.to) ? String(raw.to) : null;
+  if (!to) return null;
+  return { status: raw.status, from, to, error: typeof raw.error === 'string' ? raw.error : '' };
+}
+
+// Mensagem em pt-BR para as configurações na primeira abertura depois de
+// uma tentativa de atualização. `pending` é o registro que o app grava
+// antes de fechar ({from,to}); se não há resultado do aplicador mas há
+// pendência e a versão não mudou, o aplicador não concluiu — e o usuário
+// fica sabendo, em vez de silêncio.
+function startupUpdateMessage(result, pending, currentVersion) {
+  if (result && result.status === 'success') {
+    return compareVersions(currentVersion, result.to) >= 0
+      ? `Última atualização aplicada com sucesso: você está na versão ${currentVersion}.`
+      : `A atualização para a versão ${result.to} foi aplicada, mas o launcher abriu na ${currentVersion}. Verifique atualizações de novo.`;
+  }
+  if (result && result.status === 'failed') {
+    return `A última atualização (para a versão ${result.to}) não foi aplicada e o launcher reabriu na versão ${currentVersion}. `
+      + 'O motivo ficou registrado no log de atualização da pasta de dados; tente verificar atualizações de novo.';
+  }
+  if (pending && parseVersion(pending.to)
+      && compareVersions(currentVersion, pending.to) < 0) {
+    return `A última atualização (para a versão ${pending.to}) não foi concluída e o launcher continua na versão ${currentVersion}. `
+      + 'Tente verificar atualizações de novo; se repetir, instale pelo instalador mais recente.';
+  }
+  if (pending && parseVersion(pending.to)
+      && compareVersions(currentVersion, pending.to) >= 0) {
+    return `Última atualização aplicada com sucesso: você está na versão ${currentVersion}.`;
+  }
+  return null;
+}
+
 module.exports = {
   UPDATE_MANIFEST_URL,
   UPDATE_PACKAGE_PATH,
@@ -209,4 +334,7 @@ module.exports = {
   verifySha256,
   validateManifest,
   evaluateManifest,
+  buildApplyBatchScript,
+  parseUpdateResult,
+  startupUpdateMessage,
 };
