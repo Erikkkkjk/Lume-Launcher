@@ -1,0 +1,10 @@
+node_modules/
+dist/
+release/
+*.zip
+# Gerados no build (o ícone viaja como build/icon.ico.b64, texto)
+build/icon.ico
+build-icon.ico
+build-icon.png
+# Binário baixado no build por scripts/prepare-presentmon.js
+vendor/presentmon/PresentMon.exe
