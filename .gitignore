@@ -1,4 +1,6 @@
 node_modules/
+# Árvore minificada gerada por scripts/build-app.js (fonte legível fica em src/)
+build-app/
 dist/
 release/
 *.zip
@@ -8,3 +10,8 @@ build-icon.ico
 build-icon.png
 # Binário baixado no build por scripts/prepare-presentmon.js
 vendor/presentmon/PresentMon.exe
+
+# Instalador gerado e caches locais de build
+*.exe
+.cache/
+.tmp/
