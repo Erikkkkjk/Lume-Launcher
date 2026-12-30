@@ -1,0 +1,10 @@
+{
+  "DisplayName": "Fortnite",
+  "AppName": "Fortnite",
+  "InstallLocation": "C:\\Program Files\\Epic Games\\Fortnite",
+  "LaunchExecutable": "FortniteGame\\Binaries\\Win64\\FortniteClient-Win64-Shipping.exe",
+  "CatalogNamespace": "fn",
+  "CatalogItemId": "abc123",
+  "InstallSize": 50000000000,
+  "bIsIncomplete": false
+}
