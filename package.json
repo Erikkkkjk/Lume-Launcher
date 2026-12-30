@@ -1,0 +1,76 @@
+{
+  "name": "lume-game-launcher",
+  "version": "0.2.0",
+  "description": "Launcher global de jogos para Windows (Steam, Epic e manual) estilo PS5",
+  "main": "src/main.js",
+  "author": "Lume",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "package:win": "electron-packager . \"Lume Launcher\" --platform=win32 --arch=x64 --out=dist --overwrite --asar --icon=build-icon.ico --extra-resource=vendor/presentmon --ignore=\"^/dist($|/)\" --ignore=\"^/test($|/)\" --ignore=\"^/node_modules($|/)\" --ignore=\"^/vendor($|/)\" --ignore=\"^/scripts($|/)\"",
+    "dist:win": "node scripts/prepare-icon.js && node scripts/prepare-presentmon.js && electron-builder --win nsis --x64",
+    "publish:win": "node scripts/prepare-icon.js && node scripts/prepare-presentmon.js && electron-builder --win nsis --x64 --publish always"
+  },
+  "devDependencies": {
+    "@electron/packager": "^18.3.6",
+    "electron": "^35.0.0",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "productName": "Lume Launcher",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Erikkkkjk/lume-launcher.git"
+  },
+  "build": {
+    "appId": "com.github.erikkkkjk.lume-launcher",
+    "productName": "Lume Launcher",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "THIRD-PARTY-NOTICES.md"
+    ],
+    "extraResources": [
+      {
+        "from": "vendor/presentmon",
+        "to": "presentmon"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "Lume-Launcher-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Lume Launcher",
+      "differentialPackage": true
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Erikkkkjk",
+        "repo": "lume-launcher",
+        "releaseType": "release"
+      }
+    ]
+  }
+}
