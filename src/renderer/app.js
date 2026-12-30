@@ -635,6 +635,8 @@ function renderUpdate(u) {
   $('appVersion').textContent = u.currentVersion || '…';
   $('updateStatusText').textContent = u.message ||
     'O launcher verifica atualizações ao abrir e baixa em segundo plano.';
+  const lastResult = $('updateLastResult');
+  if (lastResult) lastResult.textContent = u.lastResultMessage || '';
   const ready = u.status === 'downloaded';
   $('installUpdateBtn').hidden = !ready;
   $('checkUpdateBtn').disabled = ['checking', 'downloading'].includes(u.status);
