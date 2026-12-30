@@ -2,14 +2,15 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
 <title>Lume Launcher</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<div id="bg"></div><div id="bgShade"></div>
+<div id="bgA" class="bgLayer"></div><div id="bgB" class="bgLayer"></div><div id="bgShade"></div>
 <header>
   <nav id="tabs" aria-label="Seções">
+    <span id="tabPill" aria-hidden="true"></span>
     <button data-tab="recent" class="active">Recentes</button>
     <button data-tab="library">Biblioteca</button>
     <button data-tab="favorite">Favoritos</button>
@@ -35,29 +36,43 @@
   <section id="homeMain">
     <div id="row" role="listbox" aria-label="Jogos recentes"></div>
     <p id="recentNotice" class="notice" hidden>Ainda sem sessões por aqui — mostrando sua biblioteca. Jogue pelo launcher e os recentes aparecem nesta tela.</p>
-    <div id="heroInfo"></div>
+    <div id="bottomStack">
+      <div id="continueBox" hidden></div>
+      <div id="heroInfo"></div>
+    </div>
   </section>
   <aside id="detail"></aside>
 </main>
 
 <!-- Biblioteca / Favoritos: grade de capas em tela cheia, sem painel. -->
 <main id="gridView" hidden>
+  <p id="syncNotice" class="notice syncNotice" hidden>Sincronizando sua conta… os jogos dela aparecem aqui assim que chegarem.</p>
   <div id="grid" role="listbox" aria-label="Biblioteca de jogos"></div>
   <div id="gridBar" hidden></div>
 </main>
 
 <div id="empty" hidden>
   <h2>Nenhum jogo encontrado</h2>
-  <p>Confira se Steam/Epic estão instalados neste PC e clique em Atualizar, ou adicione um jogo de fora das lojas pelo executável.</p>
+  <p>Confira se Steam/Epic estão instalados neste PC e clique em Atualizar, ou adicione um jogo de fora das lojas pelo executável. Você também pode conectar suas contas nas configurações ⚙.</p>
 </div>
-<footer>Setas navegam · Enter joga · F favorito · F9 overlay de FPS · dados só neste PC</footer>
+<footer>Setas navegam · Enter joga/instala · F favorito · F9 overlay de FPS · dados só neste PC</footer>
 
 <div id="settingsModal" class="modal" hidden>
-  <div class="modalCard">
+  <div class="modalCard" role="dialog" aria-label="Configurações">
     <h2>Configurações</h2>
-    <p>Conquistas da Steam (opcional). A chave é gratuita em steamcommunity.com/dev/apikey e fica salva só neste PC. <strong>Nunca informe sua senha.</strong> Seu perfil de jogos precisa estar público.</p>
-    <label>SteamID64<input id="steamId" inputmode="numeric" placeholder="7656119…"></label>
-    <label>Chave da Steam Web API<input id="steamKey" type="password" placeholder="Cole a chave (deixe vazio para manter)"></label>
+
+    <h3 class="setTitle">Contas</h3>
+    <p class="muted small">Conecte para ver sua biblioteca inteira (inclusive jogos não instalados), horas da conta e conquistas. É só clicar em Conectar e fazer login na <strong>página oficial</strong> da Steam ou da Epic — <strong>nunca informe sua senha no launcher</strong> e nenhum campo técnico por aqui.</p>
+    <div id="steamAccount" class="accountCard"></div>
+    <div id="epicAccount" class="accountCard"></div>
+    <hr>
+    <h3 class="setTitle">Biblioteca e overlay</h3>
+    <div id="overlayHotkeyText" class="overlayDiag muted small">Atalho do overlay: F9</div>
+    <div class="modalActions">
+      <button id="rescanSettingsBtn">Reescanear biblioteca</button>
+      <button id="overlaySettingsBtn">Abrir/fechar overlay</button>
+      <span class="spacer"></span>
+    </div>
     <hr>
     <p><strong>Atualizações</strong><br>
       Versão atual: <span id="appVersion">…</span><br>
@@ -66,16 +81,11 @@
       <button id="checkUpdateBtn">Verificar atualizações</button>
       <button id="installUpdateBtn" class="primary" hidden>Atualizar e reiniciar</button>
       <span class="spacer"></span>
-    </div>
-    <hr>
-    <div class="modalActions">
-      <button id="clearKeyBtn">Apagar chave</button>
-      <span class="spacer"></span>
       <button id="closeSettingsBtn">Fechar</button>
-      <button id="saveSettingsBtn" class="primary">Salvar</button>
     </div>
   </div>
 </div>
+<div id="achToast" hidden></div>
 <div id="toast" hidden></div>
 <script src="app.js"></script>
 </body>
