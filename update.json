@@ -1,8 +1,8 @@
 {
-  "version": "0.4.3",
-  "notes": "Agora é aplicativo instalado (instalador próprio, atalhos e desinstalador) e o Atualizar e reiniciar foi corrigido: o launcher só fecha depois que o aplicador confirma que começou, relança em todos os casos e mostra o resultado nas configurações.",
+  "version": "0.4.4",
+  "notes": "Recentes sem quique (só o ícone cresce suave), Biblioteca com clique para jogar/instalar e menu no botão direito, sem barra inferior; configurações sem a seção Biblioteca e overlay (atualizar é na Biblioteca); varredura só nas pastas de jogos (adeus jogos aleatórios); capa do Zenless Zone Zero e de jogos novos da Steam; overlay F9 só durante o jogo, com observador da tecla para abrir dentro do jogo.",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "6ffe99e27354649cf41e41a5581a1fd0a3d17ed0502bad87ad8f5c3916c6e134",
+  "sha256": "936be7cf329948a9e0211d88a26478e357a3e79462109a1dfdb02ddafedce288",
   "encoding": "gzip",
   "minVersion": "0.4.1"
 }
