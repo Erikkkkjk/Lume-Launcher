@@ -1,6 +1,6 @@
 {
-  "version": "0.3.2",
-  "notes": "Correção da verificação de atualizações: download pela rede do Chromium, espelhos alternativos e código de erro visível nas configurações.",
+  "version": "0.3.3",
+  "notes": "Preparação para atualizações maiores e mais leves.",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "917a16f2a9b52c64ac30adc7827c4dfc0e94c35ad7fc021ea8819274c45acf13"
+  "sha256": "eea7be416c6b75dd252e618d218c5bd0098e21cbb869af18cb686425491f0874"
 }
