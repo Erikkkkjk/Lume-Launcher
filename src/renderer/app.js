@@ -4,6 +4,7 @@ let tab = 'recent';        // recent | library | favorite
 let sourceFilter = 'all';  // all | steam | epic | manual | scan | outside
 let selectedId = null;
 let prevTab = null, prevSelectedId = null, lastMemberKey = '', lastDataKey = '';
+let lastHeroKey = '', lastDetailKey = '', lastContinueKey = '';
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const SRC = { steam: 'Steam', epic: 'Epic', manual: 'Fora das lojas', scan: 'Fora das lojas' };
@@ -103,9 +104,12 @@ function selected() {
 }
 // Arte com cadeia de fallback: capa -> header -> capsule -> placeholder.
 function artUrls(g, kind) {
+  // Cadeia completa de candidatas da Steam (inclui URL com hash da loja,
+  // caso do Zenless Zone Zero); campos únicos são a reserva.
+  const chain = Array.isArray(g.coverCandidates) ? g.coverCandidates : [];
   const all = kind === 'tile'
-    ? [g.cover, g.capsule, g.header, g.hero]
-    : [g.cover, g.header, g.capsule, g.hero];
+    ? [...chain, g.cover, g.capsule, g.header, g.hero]
+    : [...chain, g.cover, g.header, g.capsule, g.hero];
   return [...new Set(all.filter(Boolean))];
 }
 function placeholderHtml(g) {
@@ -132,7 +136,7 @@ document.addEventListener('error', e => {
 // Fundo hero: dois layers, crossfade com zoom bem suave (sem deslize).
 let bgToken = 0, bgFront = null, bgUrl = '';
 function setBackground(g, dir = 0) {
-  const urls = g ? [...new Set([g.hero, g.capsule, g.header, g.cover].filter(Boolean))] : [];
+  const urls = g ? [...new Set([...(g.heroCandidates || []), g.hero, g.capsule, g.header, g.cover].filter(Boolean))] : [];
   if (!urls.length) {
     bgUrl = ''; bgToken++;
     document.querySelectorAll('.bgLayer').forEach(el => el.classList.remove('on'));
@@ -148,9 +152,7 @@ function setBackground(g, dir = 0) {
       bgUrl = urls[i];
       const next = bgFront === $('bgA') ? $('bgB') : $('bgA');
       next.style.backgroundImage = `url("${urls[i]}")`;
-      next.style.transform = reduced ? '' : 'scale(1.05)';
-      void next.offsetWidth; // aplica o estado inicial antes de animar
-      next.classList.add('on'); next.style.transform = '';
+      next.classList.add('on'); // só crossfade: banner troca sem mover nada
       if (bgFront && bgFront !== next) bgFront.classList.remove('on');
       bgFront = next;
     };
@@ -159,8 +161,12 @@ function setBackground(g, dir = 0) {
   };
   tryNext(0);
 }
+let lastFiltersKey = '';
 function renderFilters() {
   const present = new Set(state.games.map(g => g.source));
+  const key = [...present].sort().join(',') + '|' + sourceFilter;
+  if (key === lastFiltersKey && $('filters').dataset.built) return;
+  lastFiltersKey = key; $('filters').dataset.built = '1';
   const opts = [];
   if (present.has('steam')) opts.push(['steam', 'Steam']);
   if (present.has('epic')) opts.push(['epic', 'Epic']);
@@ -248,11 +254,30 @@ function paintSelection(container, selClass) {
     el.setAttribute('aria-selected', d === 0);
   });
 }
-function wireCards(container) {
+const removable = g => g && (g.source === 'manual' || g.source === 'scan');
+function wireCards(container, mode) {
   container.querySelectorAll('[data-id]').forEach(el => {
-    el.addEventListener('mouseenter', () => select(el.dataset.id, false));
-    el.addEventListener('click', () => select(el.dataset.id, true));
-    el.addEventListener('dblclick', () => primaryAction(el.dataset.id));
+    const id = el.dataset.id;
+    if (mode === 'home') {
+      // Hover só destaca o ícone (scale visual) e troca hero/banner:
+      // trilhos fixos no CSS, então nada mais se move.
+      el.addEventListener('mouseenter', () => select(id, false));
+      el.addEventListener('click', () => select(id, true));
+      el.addEventListener('dblclick', () => primaryAction(id));
+    } else {
+      // Biblioteca/Favoritos: hover só destaca o card (+ banner de fundo);
+      // clique esquerdo joga (instalado) ou pede confirmação (instalar).
+      el.addEventListener('mouseenter', () => {
+        const g = state.games.find(x => x.id === id);
+        if (g) setBackground(g);
+      });
+      el.addEventListener('click', () => { select(id, false); primaryAction(id); });
+    }
+    el.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      select(id, false);
+      openContextMenu(id, e.clientX, e.clientY);
+    });
   });
 }
 function renderHome(list, sel, recentFallback, rebuild, stagger) {
@@ -267,19 +292,25 @@ function renderHome(list, sel, recentFallback, rebuild, stagger) {
         ${a?.total ? `<span class="achMini"><i style="width:${Math.min(100, a.unlocked / a.total * 100)}%"></i></span>` : ''}
       </article>`;
     }).join('') || '<p class="notice">Nenhum jogo por aqui ainda.</p>';
-    wireCards($('row'));
+    wireCards($('row'), 'home');
   }
   paintSelection($('row'));
   renderContinue();
   const hero = $('heroInfo');
-  if (!sel) { hero.innerHTML = ''; renderDetail(null); return; }
+  if (!sel) { hero.innerHTML = ''; lastHeroKey = ''; renderDetail(null); return; }
+  const heroKey = [sel.id, sel.name, sel.logo || '', sel.favorite ? 1 : 0,
+    isInstalled(sel) ? 1 : 0, sel.playtimeSeconds || 0, sel.accountPlaytimeMinutes ?? '',
+    sel.sizeBytes || 0, sel.lastFps?.avgFps ?? '', achSummary(sel)?.unlocked ?? '',
+    achSummary(sel)?.total ?? '', state.activeGameId || ''].join('|');
+  if (heroKey === lastHeroKey) { renderDetail(sel); return; }
+  lastHeroKey = heroKey;
   const accHours = fmtMinutes(sel.accountPlaytimeMinutes);
   hero.innerHTML = `
     ${sel.logo ? `<img class="logoImg" src="${esc(sel.logo)}" alt="" onerror="this.remove()">` : ''}
     <h2>${esc(sel.name)}</h2>
     <p class="heroMeta">${sourceName(sel.source)}${isInstalled(sel) ? '' : ' · não instalado'}${sel.sizeBytes ? ` · ${(sel.sizeBytes / 1e9).toFixed(1).replace('.', ',')} GB` : ''}
       · ${fmtHours(sel.playtimeSeconds)} pelo launcher${accHours ? ` · ${accHours} na conta ${sourceName(sel.source)}` : ''}${sel.lastFps?.hasData ? ` · última sessão ${sel.lastFps.avgFps} FPS` : ''}</p>
-    ${achBarHtml(sel, true)}
+    <div class="achSlot">${achBarHtml(sel, true)}</div>
     <div class="heroActions">
       <button class="primary" id="heroPlayBtn">${primaryLabel(sel)}</button>
       <button id="heroFavBtn">${sel.favorite ? '★ Favorito' : '☆ Favoritar'}</button>
@@ -295,9 +326,12 @@ function renderContinue() {
   const played = state.games.filter(g => lastPlayedMs(g) > 0)
     .sort((a, b) => lastPlayedMs(b) - lastPlayedMs(a));
   const g = played[0];
-  if (!g || $('search').value.trim()) { box.hidden = true; box.innerHTML = ''; return; }
+  if (!g || $('search').value.trim()) { box.hidden = true; box.innerHTML = ''; lastContinueKey = ''; return; }
   const pending = (g.todos || []).filter(t => !t.done);
+  const key = g.id + '|' + pending.map(t => t.text).join(',');
   box.hidden = false;
+  if (key === lastContinueKey) return;
+  lastContinueKey = key;
   box.innerHTML = `<div class="cbTitle">Continuar jogando</div>
     <div class="cbName">${esc(g.name)}</div>
     ${pending.length ? `<div class="cbTodos">Afazeres pendentes: ${pending.slice(0, 3).map(t => `<span>${esc(t.text)}</span>`).join('')}${pending.length > 3 ? `<span>+${pending.length - 3}</span>` : ''}</div>`
@@ -317,25 +351,11 @@ function renderGrid(list, sel, rebuild, stagger) {
         ${achBarHtml(g, false)}</div>
       </article>`).join('')
       || `<p class="notice">${tab === 'favorite' ? 'Nenhum favorito ainda — aperte F num jogo para favoritar.' : 'Nenhum jogo encontrado com esse filtro.'}</p>`;
-    wireCards($('grid'));
+    wireCards($('grid'), 'grid');
   }
   paintSelection($('grid'));
-  const bar = $('gridBar');
-  if (!sel) { bar.hidden = true; bar.innerHTML = ''; return; }
-  bar.hidden = false;
-  bar.innerHTML = `
-    <span class="gbName">${esc(sel.name)}</span>
-    <span class="muted">${sourceName(sel.source)} · ${isInstalled(sel) ? `${fmtHours(sel.playtimeSeconds)} pelo launcher` : 'não instalado'}${fmtMinutes(sel.accountPlaytimeMinutes) ? ` · ${fmtMinutes(sel.accountPlaytimeMinutes)} na conta` : ''}</span>
-    <button class="primary" id="gridPlayBtn">${primaryLabel(sel)}</button>
-    <button id="gridFavBtn">${sel.favorite ? '★ Favorito' : '☆ Favoritar'}</button>
-    <button class="ghost" id="gridAchBtn">Atualizar conquistas</button>
-    <button class="ghost" id="gridCoverBtn" title="Escolher uma imagem de capa">Trocar capa</button>
-    <button class="ghost" id="gridRemoveBtn" title="Tirar da biblioteca do launcher (não desinstala o jogo)">Remover</button>`;
-  $('gridPlayBtn').onclick = () => primaryAction(sel.id);
-  $('gridFavBtn').onclick = () => toggleFav(sel.id);
-  $('gridAchBtn').onclick = e => fetchAchievements(sel.id, e.currentTarget);
-  $('gridCoverBtn').onclick = () => setCover(sel.id);
-  $('gridRemoveBtn').onclick = () => removeGame(sel);
+  $('gridCount').textContent =
+    `${tab === 'favorite' ? 'Favoritos' : 'Biblioteca'} · ${list.length} ${list.length === 1 ? 'jogo' : 'jogos'}`;
 }
 async function toggleFav(id) { await adopt(await callApi('toggleFavorite', 'game:favorite', id)); }
 async function setCover(id) {
@@ -343,14 +363,21 @@ async function setCover(id) {
   if (res?.canceled) return;
   await adopt(res, 'Capa atualizada.');
 }
-async function removeGame(g) {
-  if (!confirm(`Remover “${g.name}” da biblioteca do launcher?\nIsso não desinstala o jogo do PC.`)) return;
-  let res = await callApi(['removeGame', 'remove'], 'game:remove', g.id);
-  if (res?.error && g.source === 'manual' && window.launcher?.removeManual) {
-    res = await window.launcher.removeManual(g.id);
-  }
-  selectedId = null; lastDataKey = '';
-  await adopt(res, 'Jogo removido do launcher.');
+function removeGame(g) {
+  closeContextMenu(); closeGameModal();
+  openConfirm({
+    title: `Remover “${g.name}”?`,
+    text: 'Ele sai da biblioteca do launcher e não volta na próxima atualização. Isso não desinstala o jogo do PC.',
+    okLabel: 'Remover', danger: true, game: g,
+    onOk: async () => {
+      let res = await callApi(['removeGame', 'remove'], 'game:remove', g.id);
+      if (res?.error && g.source === 'manual' && window.launcher?.removeManual) {
+        res = await window.launcher.removeManual(g.id);
+      }
+      selectedId = null; lastDataKey = '';
+      await adopt(res, 'Jogo removido do launcher.');
+    },
+  });
 }
 function select(id, scroll) {
   if (selectedId === id && !scroll) return;
@@ -378,13 +405,15 @@ function fpsHtml(g) {
 async function fetchAchievements(id, btn) {
   const label = btn?.textContent;
   if (btn) { btn.disabled = true; btn.textContent = 'Buscando conquistas…'; }
-  const ok = await adopt(await callApi('fetchAchievements', 'game:achievements', id));
+  const ok = await adopt(await callApi('fetchAchievements', 'game:achievements', id),
+    'Conquistas atualizadas.');
   if (!ok && btn?.isConnected) { btn.disabled = false; btn.textContent = label; }
+  if (ok && gameModalId === id) renderGameModal(id);
 }
-function achievementsHtml(g) {
+function achievementsHtml(g, btnId = 'achBtn') {
   const a = g.achievements, sum = achSummary(g);
   const bar = achBarHtml(g, true);
-  const btn = '<button id="achBtn">Atualizar conquistas</button>';
+  const btn = `<button id="${btnId}">Atualizar conquistas</button>`;
   if (a?.list?.length) {
     return `${bar}${btn}
       <div>${[...a.list].sort((x, y) => Number(y.achieved) - Number(x.achieved)).slice(0, 30).map(x => `
@@ -408,7 +437,21 @@ function achievementsHtml(g) {
 // Painel de detalhes: SÓ na home/Recentes.
 function renderDetail(g) {
   const d = $('detail');
-  if (!g) { d.innerHTML = '<h2>Recentes</h2><p class="muted">Nenhum jogo selecionado.</p>'; return; }
+  if (!g) {
+    if (lastDetailKey !== 'none') {
+      d.innerHTML = '<h2>Recentes</h2><p class="muted">Nenhum jogo selecionado.</p>';
+      lastDetailKey = 'none';
+    }
+    return;
+  }
+  const detailKey = [g.id, g.favorite ? 1 : 0, isInstalled(g) ? 1 : 0,
+    g.playtimeSeconds || 0, g.accountPlaytimeMinutes ?? '', g.sizeBytes || 0,
+    g.lastFps?.avgFps ?? '', g.lastFps?.hasData ? 1 : 0,
+    achSummary(g)?.unlocked ?? '', achSummary(g)?.total ?? '',
+    g.achievements?.list?.length ?? '', JSON.stringify(g.todos || []),
+    state.activeGameId || '', state.accounts?.steam?.connected ? 1 : 0].join('|');
+  if (detailKey === lastDetailKey) return; // hover repetido não reconstrói
+  lastDetailKey = detailKey;
   const running = state.activeGameId === g.id;
   const accHours = fmtMinutes(g.accountPlaytimeMinutes);
   const sum = achSummary(g);
@@ -437,13 +480,14 @@ function renderDetail(g) {
     <section class="box"><h3>🏆 Conquistas</h3><div id="achBox">${achievementsHtml(g)}</div></section>
     <section class="box gameActions">
       <button class="ghost" id="coverBtn">Trocar capa</button>
-      <button class="ghost" id="removeBtn">Remover da biblioteca</button>
+      ${removable(g) ? '<button class="ghost danger" id="removeBtn">Remover da biblioteca</button>' : ''}
     </section>`;
   if (g.id !== prevSelectedId) { d.classList.remove('panelIn'); void d.offsetWidth; d.classList.add('panelIn'); }
   $('detailPlayBtn').onclick = () => primaryAction(g.id);
   $('detailFavBtn').onclick = () => toggleFav(g.id);
   $('coverBtn').onclick = () => setCover(g.id);
-  $('removeBtn').onclick = () => removeGame(g);
+  const removeBtn = $('removeBtn');
+  if (removeBtn) removeBtn.onclick = () => removeGame(g);
   $('todoForm').onsubmit = async e => {
     e.preventDefault();
     const text = $('todoInput').value.trim(); if (!text) return;
@@ -462,16 +506,26 @@ function renderDetail(g) {
 async function primaryAction(id) {
   const g = state.games.find(x => x.id === id);
   if (!g) return;
-  if (!isInstalled(g)) return installGame(g);
+  if (!isInstalled(g)) return confirmInstall(g);
   try {
     const res = await callApi('launch', 'game:launch', id);
     if (await adopt(res)) toast('Abrindo o jogo… overlay de FPS no F9.');
   } catch (e) { toast(e.message || 'Não foi possível abrir o jogo.'); }
 }
+function confirmInstall(g) {
+  closeContextMenu();
+  openConfirm({
+    title: `Instalar ${g.name}?`,
+    text: `A instalação acontece na ${sourceName(g.source)}: o launcher abre a loja e você confirma por lá. Quando terminar, clique em Atualizar na Biblioteca.`,
+    okLabel: `⬇ Instalar na ${sourceName(g.source)}`, game: g,
+    onOk: () => installGame(g),
+  });
+}
 async function installGame(g) {
   toast(`Pedindo a instalação de ${g.name} na ${sourceName(g.source)}…`);
   const res = await callApi(['installGame', 'install'], 'game:install', g.id);
-  await adopt(res, res?.error ? null : 'Instalação iniciada na loja. Quando terminar, clique em Atualizar.');
+  await adopt(res, res?.error ? null
+    : 'Instalação iniciada na loja. Quando terminar, clique em Atualizar na Biblioteca.');
 }
 async function rescanLibrary() {
   toast('Procurando jogos instalados e nas contas…');
@@ -516,27 +570,12 @@ function accountCardHtml(provider, label, acc, name) {
       : `<button class="primary" data-acc="${provider}-connect" ${accountBusy ? 'disabled' : ''}>${connecting ? `Abrindo a ${label}…` : `Conectar ${label}`}</button>`}
     </div>`;
 }
-function renderOverlayDiag() {
-  const el = $('overlayHotkeyText');
-  if (!el) return;
-  const hk = state.overlayHotkey;
-  const fmtTime = ts => {
-    if (!ts) return null;
-    const d = new Date(ts);
-    return isNaN(d) ? null : d.toLocaleTimeString('pt-BR');
-  };
-  const lastF9 = fmtTime(hk?.lastF9At);
-  const rows = hk ? [
-    `Atalho F9 registrado: <strong>${hk.registered ? 'sim ✓' : 'não — outro programa pode estar usando o F9; use o botão Overlay'}</strong>`,
-    `Última vez que o F9 foi detectado: <strong>${lastF9 || 'ainda não detectado nesta sessão'}</strong>`,
-    `Overlay visível agora: <strong>${hk.visible ? 'sim' : 'não'}</strong>`,
-  ] : ['Atalho do overlay: F9'];
-  if (hk?.error) rows.push(`<span class="accError">${esc(hk.error)}</span>`);
-  rows.push('Dica honesta: em <strong>tela cheia exclusiva</strong> o overlay pode não aparecer por cima do jogo. Prefira <strong>tela cheia sem bordas</strong> (borderless) nas configurações do jogo.');
-  el.innerHTML = rows.map(r => `<div>${r}</div>`).join('');
-}
+let lastAccountsKey = '';
 function renderAccounts() {
   const acc = state.accounts || {};
+  const key = JSON.stringify(acc) + '|' + accountBusy + '|' + accountBusyProvider;
+  if (key === lastAccountsKey && $('steamAccount')?.innerHTML) return;
+  lastAccountsKey = key;
   const steam = acc.steam || {}, epic = acc.epic || {};
   const sEl = $('steamAccount'), eEl = $('epicAccount');
   if (!sEl || !eEl) return;
@@ -546,7 +585,6 @@ function renderAccounts() {
   eEl.innerHTML = accountCardHtml('epic', 'Epic', epic, epic.displayName);
   document.querySelectorAll('[data-acc]').forEach(b =>
     b.onclick = () => accountAction(b.dataset.acc, b.dataset.p));
-  renderOverlayDiag();
 }
 async function accountAction(action, provider) {
   accountBusy = action; accountBusyProvider = provider || ''; renderAccounts();
@@ -595,28 +633,38 @@ window.addEventListener('resize', moveTabPill);
 $('row').addEventListener('wheel', e => {
   if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { $('row').scrollLeft += e.deltaY; e.preventDefault(); }
 }, { passive: false });
-$('rescanBtn').onclick = rescanLibrary;
-$('rescanSettingsBtn').onclick = rescanLibrary;
+$('rescanBtn').onclick = rescanLibrary; // Atualizar mora na Biblioteca
 $('addBtn').onclick = async () => { await adopt(await callApi('addManual', 'game:add-manual')); };
-const toggleOverlay = async () => {
-  await callApi('toggleOverlay', 'overlay:toggle');
-  // Relê o estado p/ o diagnóstico (visível agora / último F9) ficar atual.
-  setTimeout(() => refresh(false).catch(() => {}), 350);
-};
-$('overlayBtn').onclick = toggleOverlay;
-$('overlaySettingsBtn').onclick = toggleOverlay;
+$('overlayBtn').onclick = () => callApi('toggleOverlay', 'overlay:toggle');
 $('settingsBtn').onclick = async () => {
   $('settingsModal').hidden = false; renderAccounts();
-  await refresh(false).catch(() => {}); // diagnóstico/contas fresquinhos
+  await refresh(false).catch(() => {}); // contas fresquinhas
 };
 $('closeSettingsBtn').onclick = () => $('settingsModal').hidden = true;
 $('settingsModal').addEventListener('click', e => {
   if (e.target === $('settingsModal')) $('settingsModal').hidden = true;
 });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { $('settingsModal').hidden = true; return; }
+  if (!$('ctxMenu').hidden) {
+    if (e.key === 'Escape') { closeContextMenu(); return; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const items = [...$('ctxMenu').querySelectorAll('button')];
+      const i = items.indexOf(document.activeElement);
+      const next = e.key === 'ArrowDown'
+        ? items[(i + 1) % items.length]
+        : items[(i - 1 + items.length) % items.length];
+      next?.focus();
+    }
+    return;
+  }
+  if (e.key === 'Escape') {
+    $('settingsModal').hidden = true;
+    closeConfirm(); closeGameModal();
+    return;
+  }
   if (/INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
-  if (!$('settingsModal').hidden) return;
+  if (!$('settingsModal').hidden || !$('confirmModal').hidden || !$('gameModal').hidden) return;
   const { games: list } = currentList();
   const i = list.findIndex(g => g.id === selectedId);
   const cols = tab === 'recent' ? 1
@@ -627,6 +675,13 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'ArrowUp' && tab !== 'recent' && list[i - cols]) select(list[i - cols].id, true);
   else if (e.key === 'Enter' && selected()) primaryAction(selected().id);
   else if ((e.key === 'f' || e.key === 'F') && selected()) toggleFav(selected().id);
+  else if ((e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) && selected()) {
+    e.preventDefault();
+    const el = document.querySelector(`[data-id="${CSS.escape(selected().id)}"]`);
+    const r = el?.getBoundingClientRect();
+    openContextMenu(selected().id, r ? r.left + 24 : innerWidth / 2,
+      r ? r.bottom - 12 : innerHeight / 2);
+  }
 });
 // ---------- Atualização automática ----------
 let updateDismissedFor = null;
@@ -677,3 +732,144 @@ if (typeof window.launcher?.onAchievementUnlocked === 'function') {
   window.launcher.on('achievement:unlocked', achievementToast);
 }
 refresh(false);
+
+// ---------- Confirmação no estilo do app (instalar / remover) ----------
+let confirmOnOk = null;
+function openConfirm({ title, text, okLabel, danger = false, game = null, onOk }) {
+  $('confirmTitle').textContent = title;
+  $('confirmText').textContent = text;
+  const ok = $('confirmOkBtn');
+  ok.textContent = okLabel;
+  ok.className = danger ? 'danger' : 'primary';
+  $('confirmCover').innerHTML = game ? artHtml(game, 'cover') : '';
+  confirmOnOk = onOk;
+  $('confirmModal').hidden = false;
+  (danger ? $('confirmCancelBtn') : ok).focus();
+}
+function closeConfirm() { $('confirmModal').hidden = true; confirmOnOk = null; }
+$('confirmCancelBtn').onclick = closeConfirm;
+$('confirmOkBtn').onclick = async () => {
+  const fn = confirmOnOk;
+  closeConfirm();
+  if (fn) await fn();
+};
+$('confirmModal').addEventListener('click', e => {
+  if (e.target === $('confirmModal')) closeConfirm();
+});
+
+// ---------- Menu de contexto (botão direito num jogo) ----------
+function closeContextMenu() { $('ctxMenu').hidden = true; }
+function openContextMenu(id, x, y) {
+  const g = state.games.find(v => v.id === id);
+  if (!g) return;
+  const menu = $('ctxMenu');
+  const installed = isInstalled(g);
+  menu.innerHTML = `
+    <div class="ctxHead">${esc(g.name)}</div>
+    <div class="ctxSub">${sourceName(g.source)} · ${installed ? `${fmtHours(g.playtimeSeconds)} pelo launcher` : 'não instalado'}</div>
+    <button data-act="play" role="menuitem"><span class="ctxIco">${installed ? '▶' : '⬇'}</span>${installed ? 'Jogar' : 'Instalar…'}<span class="ctxHint">Enter</span></button>
+    <button data-act="fav" role="menuitem"><span class="ctxIco">${g.favorite ? '★' : '☆'}</span>${g.favorite ? 'Desfavoritar' : 'Favoritar'}<span class="ctxHint">F</span></button>
+    <button data-act="details" role="menuitem"><span class="ctxIco">📋</span>Afazeres e detalhes</button>
+    <div class="ctxSep"></div>
+    <button data-act="ach" role="menuitem"><span class="ctxIco">🏆</span>Atualizar conquistas</button>
+    <button data-act="cover" role="menuitem"><span class="ctxIco">🖼</span>Trocar capa</button>
+    ${removable(g) ? `<div class="ctxSep"></div>
+    <button data-act="remove" role="menuitem" class="danger"><span class="ctxIco">🗑</span>Remover da biblioteca</button>` : ''}`;
+  menu.hidden = false;
+  // Posiciona sem sair da tela (vira p/ esquerda/cima perto das bordas).
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(x, innerWidth - r.width - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, innerHeight - r.height - 8))}px`;
+  menu.querySelectorAll('button').forEach(b => b.onclick = () => {
+    const act = b.dataset.act;
+    closeContextMenu();
+    if (act === 'play') primaryAction(id);
+    else if (act === 'fav') toggleFav(id);
+    else if (act === 'details') openGameModal(id);
+    else if (act === 'ach') fetchAchievements(id, null);
+    else if (act === 'cover') setCover(id);
+    else if (act === 'remove') removeGame(g);
+  });
+  menu.querySelector('button')?.focus();
+}
+document.addEventListener('pointerdown', e => {
+  if (!$('ctxMenu').hidden && !$('ctxMenu').contains(e.target)) closeContextMenu();
+});
+document.addEventListener('contextmenu', e => {
+  if (!e.target.closest('[data-id]') && !$('ctxMenu').contains(e.target)) closeContextMenu();
+});
+window.addEventListener('resize', closeContextMenu);
+$('grid').addEventListener('scroll', closeContextMenu, { passive: true });
+$('row').addEventListener('scroll', closeContextMenu, { passive: true });
+$('grid').addEventListener('mouseleave', () => setBackground(selected()));
+
+// ---------- Afazeres e detalhes (modal, a partir do menu) ----------
+let gameModalId = null;
+function closeGameModal() { $('gameModal').hidden = true; gameModalId = null; }
+function openGameModal(id) { gameModalId = id; renderGameModal(id); $('gameModal').hidden = false; }
+function renderGameModal(id) {
+  const g = state.games.find(v => v.id === id);
+  if (!g) { closeGameModal(); return; }
+  const accHours = fmtMinutes(g.accountPlaytimeMinutes);
+  const sum = achSummary(g);
+  $('gameModalBody').innerHTML = `
+    <h2>${esc(g.name)}</h2>
+    <div class="badges"><span class="badge">${sourceName(g.source)}</span>
+      ${isInstalled(g) ? '' : '<span class="badge warn">Não instalado</span>'}
+      ${g.sizeBytes ? `<span class="badge">${(g.sizeBytes / 1e9).toFixed(1).replace('.', ',')} GB</span>` : ''}
+      ${state.activeGameId === g.id ? '<span class="badge">▶ em sessão</span>' : ''}</div>
+    <div class="playRow"><button class="primary" id="gmPlayBtn">${primaryLabel(g)}</button>
+      <button id="gmFavBtn">${g.favorite ? '★ Favorito' : '☆ Favoritar'}</button></div>
+    <div class="stats">
+      <div class="stat"><b>${fmtHours(g.playtimeSeconds)}</b><span>tempo pelo launcher</span></div>
+      ${accHours ? `<div class="stat"><b>${accHours}</b><span>tempo na conta ${sourceName(g.source)}</span></div>` : ''}
+      <div class="stat"><b>${g.lastFps?.hasData ? g.lastFps.avgFps + ' FPS' : '—'}</b><span>última sessão</span></div>
+      <div class="stat"><b>${sum ? `${sum.unlocked}/${sum.total}` : '—'}</b><span>conquistas</span></div>
+    </div>
+    ${achBarHtml(g, true)}
+    <section class="box"><h3>📋 Afazeres desta sessão</h3>
+      <div id="gmTodos">${(g.todos || []).map((t, i) => `<div class="todo ${t.done ? 'done' : ''}">
+        <input type="checkbox" data-i="${i}" ${t.done ? 'checked' : ''}><span>${esc(t.text)}</span>
+        <button data-del="${i}" aria-label="Apagar afazer">×</button></div>`).join('') || '<p class="muted">Nada anotado ainda. Ex.: “terminar a missão X”, “farmar o item Y”.</p>'}</div>
+      <form class="addTodo" id="gmTodoForm"><input id="gmTodoInput" maxlength="200" placeholder="Novo afazer para este jogo…"><button class="primary">Adicionar</button></form>
+    </section>
+    <section class="box"><h3>📊 FPS da última sessão</h3>${fpsHtml(g)}</section>
+    <section class="box"><h3>🏆 Conquistas</h3><div>${achievementsHtml(g, 'gmAchBtn')}</div></section>
+    <section class="box gameActions">
+      <button class="ghost" id="gmCoverBtn">Trocar capa</button>
+      ${removable(g) ? '<button class="ghost danger" id="gmRemoveBtn">Remover da biblioteca</button>' : ''}
+      <span class="spacer"></span>
+      <button id="gmCloseBtn">Fechar</button>
+    </section>`;
+  $('gmPlayBtn').onclick = () => { closeGameModal(); primaryAction(g.id); };
+  $('gmFavBtn').onclick = async () => { await toggleFav(g.id); renderGameModal(g.id); };
+  $('gmCoverBtn').onclick = async () => { await setCover(g.id); renderGameModal(g.id); };
+  const gmRemove = $('gmRemoveBtn');
+  if (gmRemove) gmRemove.onclick = () => removeGame(g);
+  $('gmCloseBtn').onclick = closeGameModal;
+  $('gmTodoForm').onsubmit = async e => {
+    e.preventDefault();
+    const text = $('gmTodoInput').value.trim(); if (!text) return;
+    await adopt(await callApi('setTodos', 'game:todos', g.id,
+      [...(g.todos || []), { text, done: false }]));
+    renderGameModal(g.id);
+  };
+  $('gameModalBody').querySelectorAll('#gmTodos input[type=checkbox]').forEach(cb =>
+    cb.onchange = async () => {
+      const todos = g.todos.map((t, i) =>
+        i === Number(cb.dataset.i) ? { ...t, done: cb.checked } : t);
+      await adopt(await callApi('setTodos', 'game:todos', g.id, todos));
+      renderGameModal(g.id);
+    });
+  $('gameModalBody').querySelectorAll('[data-del]').forEach(btn =>
+    btn.onclick = async () => {
+      await adopt(await callApi('setTodos', 'game:todos', g.id,
+        g.todos.filter((_, i) => i !== Number(btn.dataset.del))));
+      renderGameModal(g.id);
+    });
+  const ach = $('gmAchBtn');
+  if (ach) ach.onclick = () => fetchAchievements(g.id, ach);
+}
+$('gameModal').addEventListener('click', e => {
+  if (e.target === $('gameModal')) closeGameModal();
+});
