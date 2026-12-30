@@ -116,3 +116,61 @@ test('describeUpdateError: não vaza caminho do usuário', () => {
   assert.ok(!describeUpdateError(coded).includes('Erikz'));
   assert.ok(!sanitizeErrorCode('/home/erik/updates/app.bin quebrou').includes('/home/erik'));
 });
+
+const { buildApplyBatchScript, parseUpdateResult, startupUpdateMessage } =
+  require('../src/lib/updater');
+
+test('buildApplyBatchScript: relança em todos os caminhos, com log e resultado', () => {
+  const script = buildApplyBatchScript();
+  // Marcador de início: o app só fecha depois de ver isso.
+  assert.match(script, /echo iniciado>"%LUME_UPDATE_MARKER%"/);
+  // Espera o processo antigo pelo PID, com timeout.
+  assert.match(script, /tasklist \/FI "PID eq %LUME_UPDATE_PID%"/);
+  assert.match(script, /WAITED% GEQ 90/);
+  // Backup, troca e conferência de tamanho.
+  assert.match(script, /copy \/Y "%LUME_UPDATE_TARGET%" "%BACKUP%"/);
+  assert.match(script, /copy \/Y "%LUME_UPDATE_SOURCE%" "%LUME_UPDATE_TARGET%"/);
+  assert.match(script, /SRC_SIZE%"=="%DST_SIZE%/);
+  // Falha restaura o backup e grava resultado; sucesso grava resultado.
+  assert.match(script, /"status":"failed"/);
+  assert.match(script, /"status":"success"/);
+  assert.match(script, /restaurando o backup/);
+  // Relançamento é o destino comum de sucesso E falha (goto relaunch
+  // depois do bloco de falha; sucesso cai direto no rótulo).
+  assert.match(script, /goto relaunch/);
+  assert.match(script, /:relaunch\r\n>>"%LOG%" echo relancando/);
+  assert.match(script, /start "" "%LUME_UPDATE_EXE%"/);
+  // Nenhum caminho do usuário embutido: tudo por variável de ambiente.
+  assert.ok(!/[A-Za-z]:\\/.test(script), 'script não pode conter caminho absoluto');
+  assert.ok(!/powershell/i.test(script), 'sem PowerShell no aplicador');
+  // CRLF: arquivo .cmd no Windows.
+  assert.ok(script.includes('\r\n'));
+});
+
+test('parseUpdateResult: aceita o formato do aplicador e rejeita lixo', () => {
+  assert.deepEqual(
+    parseUpdateResult('{"status":"success","from":"0.4.2","to":"0.4.3"}\r\n'),
+    { status: 'success', from: '0.4.2', to: '0.4.3', error: '' });
+  assert.equal(
+    parseUpdateResult('{"status":"failed","from":"0.4.2","to":"0.4.3","error":"copy-failed"}').error,
+    'copy-failed');
+  assert.equal(parseUpdateResult(''), null);
+  assert.equal(parseUpdateResult('não é json'), null);
+  assert.equal(parseUpdateResult('{"status":"talvez","to":"0.4.3"}'), null);
+  assert.equal(parseUpdateResult('{"status":"success","to":"banana"}'), null);
+});
+
+test('startupUpdateMessage: sucesso, falha e aplicador que não concluiu', () => {
+  const ok = { status: 'success', from: '0.4.2', to: '0.4.3', error: '' };
+  assert.match(startupUpdateMessage(ok, null, '0.4.3'), /sucesso.*0\.4\.3/);
+  const failed = { status: 'failed', from: '0.4.2', to: '0.4.3', error: 'copy-failed' };
+  assert.match(startupUpdateMessage(failed, null, '0.4.2'), /não foi aplicada.*0\.4\.2/);
+  // Sem resultado, mas com pendência e versão antiga: avisa, sem silêncio.
+  assert.match(
+    startupUpdateMessage(null, { from: '0.4.2', to: '0.4.3' }, '0.4.2'),
+    /não foi concluída.*0\.4\.2/);
+  // Pendência com versão já nova conta como sucesso.
+  assert.match(
+    startupUpdateMessage(null, { from: '0.4.2', to: '0.4.3' }, '0.4.3'), /sucesso/);
+  assert.equal(startupUpdateMessage(null, null, '0.4.3'), null);
+});
