@@ -2,11 +2,55 @@
 // preload e testada em test/library.test.js).
 // Abas: 'recent' (home estilo PS5), 'library' (grade com todos) e
 // 'favorite' (grade). Filtros por loja só existem se houver jogo da loja.
-const SOURCE_ORDER = ['steam', 'epic', 'manual'];
-const SOURCE_NAMES = { steam: 'Steam', epic: 'Epic', manual: 'Fora das lojas' };
+const SOURCE_ORDER = ['steam', 'epic', 'scan', 'manual'];
+const SOURCE_NAMES = { steam: 'Steam', epic: 'Epic', scan: 'Fora das lojas', manual: 'Fora das lojas' };
+
+// DLC confirmado: tipo vindo da loja (appdetails type=dlc, catálogo
+// Epic addons/dlc, manifesto com jogo base) ou appid pai diferente do
+// próprio. Nome parecido NÃO confirma nada: "Hades II" e expansões
+// standalone continuam jogos na grade.
+function isConfirmedDlc(g) {
+  if (!g) return false;
+  if (g.isDlc === true) return true;
+  const type = String(g.type || g.appType || '').toLowerCase();
+  if (type === 'dlc' || type === 'addon') return true;
+  const parent = String(g.parentAppid || g.fullgameAppid || g.parentId || '').trim();
+  const own = String(g.appid || '').trim();
+  return Boolean(parent && parent !== own);
+}
+// Separa DLCs da grade e anexa cada um ao jogo base (dlcs: [...] nos
+// detalhes). DLC órfão (base não está na biblioteca) também sai da
+// grade e volta em `dlcs` p/ o main guardar/mostrar onde quiser.
+function groupDlcs(games) {
+  const list = (games || []).filter(Boolean);
+  const bases = list.filter(g => !isConfirmedDlc(g));
+  const dlcs = list.filter(g => isConfirmedDlc(g));
+  const byKey = new Map();
+  for (const b of bases) {
+    byKey.set(b.id, b);
+    if (b.appid) byKey.set(`appid:${b.appid}`, b);
+    if (b.catalogItemId) byKey.set(`catalog:${b.catalogItemId}`, b);
+  }
+  const attached = new Map();
+  const orphans = [];
+  for (const d of dlcs) {
+    const parent = String(d.parentAppid || d.fullgameAppid || '').trim();
+    const base = byKey.get(d.parentId)
+      || (parent && byKey.get(`appid:${parent}`))
+      || (d.parentCatalogItemId && byKey.get(`catalog:${d.parentCatalogItemId}`))
+      || null;
+    if (!base) { orphans.push(d); continue; }
+    if (!attached.has(base.id)) attached.set(base.id, []);
+    attached.get(base.id).push(d);
+  }
+  const outGames = bases.map(b => attached.has(b.id)
+    ? { ...b, dlcs: [...(b.dlcs || []), ...attached.get(b.id)] }
+    : b);
+  return { games: outGames, dlcs: orphans, attachedCount: dlcs.length - orphans.length };
+}
 
 function availableSources(games) {
-  const present = new Set((games || []).map(g => g.source));
+  const present = new Set((games || []).filter(g => !isConfirmedDlc(g)).map(g => g.source));
   return SOURCE_ORDER.filter(s => present.has(s));
 }
 function lastPlayedAt(g) {
@@ -20,14 +64,18 @@ function lastPlayedAt(g) {
 // inteira com fallback=true para a UI avisar discretamente — home vazia
 // na primeira abertura seria pior que mostrar os jogos detectados.
 function recentGames(games, limit = 12) {
-  const played = (games || []).filter(g => lastPlayedAt(g) > 0)
+  const base = (games || []).filter(g => !isConfirmedDlc(g));
+  const played = base.filter(g => lastPlayedAt(g) > 0)
     .sort((a, b) => lastPlayedAt(b) - lastPlayedAt(a));
   if (played.length) return { games: played.slice(0, limit), fallback: false };
-  return { games: [...(games || [])].slice(0, limit), fallback: true };
+  return { games: [...base].slice(0, limit), fallback: true };
 }
 function visibleGames(games, { tab = 'recent', source = 'all', query = '' } = {}) {
   const q = String(query || '').trim().toLowerCase();
-  let list = (games || []).filter(g => !q || g.name.toLowerCase().includes(q));
+  // DLC confirmado nunca entra na grade (vai p/ detalhes do base via
+  // groupDlcs no main; aqui é a segunda trava).
+  const grouped = groupDlcs(games || []).games;
+  let list = grouped.filter(g => !q || g.name.toLowerCase().includes(q));
   let recentFallback = false;
   if (tab === 'favorite') list = list.filter(g => g.favorite);
   else if (tab === 'recent' && !q) {
@@ -40,4 +88,5 @@ function visibleGames(games, { tab = 'recent', source = 'all', query = '' } = {}
   if (source && source !== 'all') list = list.filter(g => g.source === source);
   return { games: list, recentFallback };
 }
-module.exports = { SOURCE_ORDER, SOURCE_NAMES, availableSources, lastPlayedAt, recentGames, visibleGames };
+module.exports = { SOURCE_ORDER, SOURCE_NAMES, availableSources, lastPlayedAt,
+  recentGames, visibleGames, isConfirmedDlc, groupDlcs };
