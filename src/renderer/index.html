@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'">
+<title>Lume Launcher</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="bg"></div><div id="bgShade"></div>
+<header>
+  <div class="brand"><span class="logo">◆</span><div><h1>Lume Launcher</h1><p>Steam · Epic · seus jogos</p></div></div>
+  <div class="headerActions">
+    <input id="search" type="search" placeholder="Buscar jogo…" aria-label="Buscar jogo">
+    <button id="overlayBtn" title="Mostrar/ocultar overlay (F9)">Overlay F9</button>
+    <button id="addBtn">+ Jogo manual</button>
+    <button id="rescanBtn">Atualizar</button>
+    <button id="settingsBtn" aria-label="Configurações">⚙</button>
+  </div>
+</header>
+<div id="updateBanner" hidden>
+  <span id="updateBannerText"></span>
+  <button id="updateInstallBtn" class="primary" hidden>Atualizar e reiniciar</button>
+  <button id="updateDismissBtn" aria-label="Dispensar aviso de atualização">×</button>
+</div>
+<nav id="filters">
+  <button data-filter="all" class="active">Todos</button>
+  <button data-filter="recent">Recentes</button>
+  <button data-filter="favorite">Favoritos</button>
+  <button data-filter="steam">Steam</button>
+  <button data-filter="epic">Epic</button>
+  <button data-filter="manual">Manuais</button>
+</nav>
+<main>
+  <section id="library">
+    <div id="row" role="listbox" aria-label="Biblioteca de jogos"></div>
+    <div id="empty" hidden>
+      <h2>Nenhum jogo encontrado</h2>
+      <p>Confira se Steam/Epic estão instalados neste PC e clique em Atualizar, ou adicione um jogo manual pelo executável.</p>
+    </div>
+  </section>
+  <aside id="detail"></aside>
+</main>
+<footer>Setas ← → navegam · Enter joga · F favorito · F9 overlay de FPS · dados só neste PC</footer>
+
+<div id="settingsModal" class="modal" hidden>
+  <div class="modalCard">
+    <h2>Configurações</h2>
+    <p>Conquistas da Steam (opcional). A chave é gratuita em steamcommunity.com/dev/apikey e fica salva só neste PC. <strong>Nunca informe sua senha.</strong> Seu perfil de jogos precisa estar público.</p>
+    <label>SteamID64<input id="steamId" inputmode="numeric" placeholder="7656119…"></label>
+    <label>Chave da Steam Web API<input id="steamKey" type="password" placeholder="Cole a chave (deixe vazio para manter)"></label>
+    <hr>
+    <p><strong>Atualizações</strong><br>
+      Versão atual: <span id="appVersion">…</span><br>
+      <span id="updateStatusText" class="muted">O launcher verifica atualizações ao abrir e baixa em segundo plano.</span></p>
+    <div class="modalActions">
+      <button id="checkUpdateBtn">Verificar atualizações</button>
+      <button id="installUpdateBtn" class="primary" hidden>Atualizar e reiniciar</button>
+      <span class="spacer"></span>
+    </div>
+    <hr>
+    <div class="modalActions">
+      <button id="clearKeyBtn">Apagar chave</button>
+      <span class="spacer"></span>
+      <button id="closeSettingsBtn">Fechar</button>
+      <button id="saveSettingsBtn" class="primary">Salvar</button>
+    </div>
+  </div>
+</div>
+<div id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
