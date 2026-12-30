@@ -1,0 +1,9 @@
+{
+  "DisplayName": "Jogo Baixando",
+  "AppName": "Baixando",
+  "CatalogNamespace": "epic",
+  "CatalogItemId": "cafe",
+  "InstallLocation": "C:\\Program Files\\Epic Games\\Baixando",
+  "LaunchExecutable": "",
+  "bIsIncomplete": true
+}
