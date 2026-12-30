@@ -10,6 +10,84 @@ const crypto = require('crypto');
 
 const UPDATE_MANIFEST_URL =
   'https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/update.json';
+const UPDATE_PACKAGE_PATH = 'updates/app.asar.b64';
+const REPO_OWNER = 'Erikkkkjk';
+const REPO_NAME = 'Lume-Launcher';
+const REPO_BRANCH = 'main';
+
+// Espelhos de um arquivo do repositório, em ordem de tentativa. Se um
+// domínio estiver barrado na rede/firewall do usuário, o próximo pode
+// passar. O hash SHA-256 do manifesto continua sendo a garantia final,
+// então um espelho desatualizado/adulterado nunca é aplicado.
+function mirrorUrls(repoPath) {
+  const clean = String(repoPath || '').replace(/^\/+/, '');
+  return [
+    {
+      label: 'GitHub raw',
+      url: `https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_BRANCH}/${clean}`,
+      headers: {},
+    },
+    {
+      label: 'jsDelivr',
+      url: `https://cdn.jsdelivr.net/gh/${REPO_OWNER}/${REPO_NAME}@${REPO_BRANCH}/${clean}`,
+      headers: {},
+    },
+    {
+      label: 'API do GitHub',
+      url: `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/contents/${clean}?ref=${REPO_BRANCH}`,
+      headers: {
+        Accept: 'application/vnd.github.raw+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+    },
+  ];
+}
+
+function manifestMirrorUrls() {
+  return mirrorUrls('update.json');
+}
+
+// Para o pacote: tenta primeiro o asarUrl do manifesto e depois os
+// espelhos conhecidos de updates/app.asar.b64, sem repetir URL.
+function packageMirrorUrls(asarUrl) {
+  const mirrors = [];
+  const seen = new Set();
+  const push = (label, url, headers = {}) => {
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    mirrors.push({ label, url, headers });
+  };
+  push('endereço do manifesto', String(asarUrl || '').trim());
+  for (const m of mirrorUrls(UPDATE_PACKAGE_PATH)) push(m.label, m.url, m.headers);
+  return mirrors;
+}
+
+// Código curto e legível do erro, para aparecer nas configurações e o
+// usuário poder mandar print útil (ex.: "HTTP 404", "ETIMEDOUT", "hash").
+function describeUpdateError(err) {
+  if (!err) return 'erro desconhecido';
+  if (err.updateCode) return String(err.updateCode);
+  const cause = err.cause && typeof err.cause === 'object' ? err.cause : null;
+  const code = err.code || (cause && cause.code);
+  if (code) return String(code);
+  const name = err.name || '';
+  if (name === 'TimeoutError' || name === 'AbortError') return 'tempo esgotado';
+  const message = String(err.message || err);
+  const http = message.match(/HTTP\s+(\d{3})/i);
+  if (http) return `HTTP ${http[1]}`;
+  if (/manifesto/i.test(message)) return 'manifesto inválido';
+  if (/JSON|Unexpected token/i.test(message)) return 'resposta inválida';
+  if (/fetch failed/i.test(message)) return 'rede (fetch failed)';
+  // Último recurso: primeira frase curta da mensagem, sem textão.
+  const short = message.split('\n')[0].trim().slice(0, 60);
+  return short || 'erro desconhecido';
+}
+
+function updateError(code, message) {
+  const err = new Error(message || code);
+  err.updateCode = code;
+  return err;
+}
 
 // "0.3.0" -> [0, 3, 0]; retorna null para qualquer formato inesperado.
 function parseVersion(v) {
@@ -80,6 +158,12 @@ function evaluateManifest(currentVersion, manifest) {
 
 module.exports = {
   UPDATE_MANIFEST_URL,
+  UPDATE_PACKAGE_PATH,
+  mirrorUrls,
+  manifestMirrorUrls,
+  packageMirrorUrls,
+  describeUpdateError,
+  updateError,
   parseVersion,
   compareVersions,
   sha256Hex,
