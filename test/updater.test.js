@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const {
   compareVersions, sha256Hex, verifySha256, validateManifest, evaluateManifest,
+  manifestMirrorUrls, packageMirrorUrls, describeUpdateError, updateError,
 } = require('../src/lib/updater');
 
 test('compareVersions: maior, menor, igual e prefixo v', () => {
@@ -48,4 +49,41 @@ test('evaluateManifest: none, update e needs-full', () => {
   assert.equal(evaluateManifest('0.2.0', base), 'update');
   assert.equal(evaluateManifest('0.2.0', { ...base, minVersion: '0.2.0' }), 'update');
   assert.equal(evaluateManifest('0.1.0', { ...base, minVersion: '0.2.0' }), 'needs-full');
+});
+
+test('espelhos do manifesto: raw, jsDelivr e API do GitHub, nessa ordem', () => {
+  const mirrors = manifestMirrorUrls();
+  assert.deepEqual(mirrors.map(m => m.url), [
+    'https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/update.json',
+    'https://cdn.jsdelivr.net/gh/Erikkkkjk/Lume-Launcher@main/update.json',
+    'https://api.github.com/repos/Erikkkkjk/Lume-Launcher/contents/update.json?ref=main',
+  ]);
+  assert.equal(mirrors[2].headers.Accept, 'application/vnd.github.raw+json');
+});
+
+test('espelhos do pacote: asarUrl primeiro, depois os conhecidos, sem repetir', () => {
+  const known = packageMirrorUrls(
+    'https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64');
+  assert.deepEqual(known.map(m => m.url), [
+    'https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64',
+    'https://cdn.jsdelivr.net/gh/Erikkkkjk/Lume-Launcher@main/updates/app.asar.b64',
+    'https://api.github.com/repos/Erikkkkjk/Lume-Launcher/contents/updates/app.asar.b64?ref=main',
+  ]);
+  const custom = packageMirrorUrls('https://exemplo.com/pacote.b64');
+  assert.equal(custom[0].url, 'https://exemplo.com/pacote.b64');
+  assert.equal(custom.length, 4);
+  assert.equal(packageMirrorUrls('').length, 3);
+});
+
+test('describeUpdateError: código curto para o print do usuário', () => {
+  assert.equal(describeUpdateError(updateError('hash não confere')), 'hash não confere');
+  assert.equal(describeUpdateError(new Error('HTTP 404 em https://x')), 'HTTP 404');
+  const timeout = new Error('The operation was aborted due to timeout');
+  timeout.name = 'TimeoutError';
+  assert.equal(describeUpdateError(timeout), 'tempo esgotado');
+  const netErr = new TypeError('fetch failed');
+  netErr.cause = Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' });
+  assert.equal(describeUpdateError(netErr), 'ETIMEDOUT');
+  assert.equal(describeUpdateError(new TypeError('fetch failed')), 'rede (fetch failed)');
+  assert.equal(describeUpdateError(new Error('manifesto sem versão válida')), 'manifesto inválido');
 });
