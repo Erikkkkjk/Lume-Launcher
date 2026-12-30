@@ -43,9 +43,12 @@ test('Epic: URL de login, código do JSON e token', () => {
 });
 test('Epic: entitlements + catálogo viram jogos não instalados', () => {
   const ents = A.parseEpicEntitlements(fxj('epic-entitlements.json'));
-  assert.equal(ents.length, 2); // DLC e asset Unreal fora
+  assert.equal(ents.length, 3); // asset Unreal fora; DLC entra marcado
+  assert.equal(ents.find(e => e.appName === 'FortniteDLC').isDlc, true);
   const games = A.epicAccountGames(ents, A.parseEpicCatalog(fxj('epic-catalog.json')));
-  assert.deepEqual(games.map(g => g.name), ['Fortnite', 'Genshin Impact']);
+  assert.deepEqual(games.map(g => g.name),
+    ['Fortnite', 'Genshin Impact', 'Fortnite DLC']);
+  assert.equal(games[2].isDlc, true); // groupDlcs tira da grade
   assert.equal(games[0].installed, false);
   assert.equal(games[0].cover, 'https://cdn/fn-tall.jpg');
   assert.equal(games[0].hero, 'https://cdn/fn-wide.jpg');
@@ -112,4 +115,59 @@ test('profile XML: id, persona e avatar', () => {
     steamId: '76561198000000001', personaName: 'Erik',
     avatar: 'https://avatars.steamstatic.com/abc_full.jpg' });
   assert.equal(A.parseSteamProfileXml('<profile></profile>'), null);
+});
+
+// ---------- v0.4.5: conquistas Steam sem chave + DLC ----------
+test('conquistas Steam: resultado com lista, resumo e erros claros', () => {
+  const ok = A.parseSteamAchievementsResult(fx('steam-achievements-page.html'),
+    { status: 200, finalUrl: 'https://steamcommunity.com/profiles/76561198000000001/stats/1245620/achievements/' });
+  assert.equal(ok.error, '');
+  assert.equal(ok.unlocked, 2);
+  assert.equal(ok.total, 3);
+  // Variante aspas simples + resumo pt no topo.
+  const variant = A.parseSteamAchievementsResult(fx('steam-achievements-summary.html'), { status: 200 });
+  assert.equal(variant.total, 2);
+  assert.equal(variant.unlocked, 1);
+  assert.deepEqual(A.parseSteamAchievementsSummary(fx('steam-achievements-summary.html')),
+    { unlocked: 2, total: 3 });
+  assert.deepEqual(A.parseSteamAchievementsSummary(
+    '<div>12 of 167 achievements earned</div>'), { unlocked: 12, total: 167 });
+  // Sessão da loja != Community: página de login vira erro explicado.
+  const login = A.parseSteamAchievementsResult(fx('steam-achievements-login.html'),
+    { status: 200, finalUrl: 'https://steamcommunity.com/login/home/' });
+  assert.equal(login.errorCode, 'login-required');
+  assert.match(login.error, /Community/);
+  const priv = A.parseSteamAchievementsResult(fx('steam-achievements-private.html'), { status: 200 });
+  assert.equal(priv.errorCode, 'private-profile');
+  assert.match(priv.error, /privado/);
+  assert.equal(A.parseSteamAchievementsResult('', { status: 404 }).errorCode, 'not-found');
+  assert.equal(A.parseSteamAchievementsResult('<html>???</html>', { status: 200 }).errorCode,
+    'parse-failed');
+});
+test('conquistas Steam: URLs em ordem e validade do cache', () => {
+  const urls = A.steamAchievementsUrls('76561198000000001', '730');
+  assert.deepEqual(urls.map(u => u.kind), ['profile', 'profile', 'my', 'my', 'defs']);
+  assert.match(urls[0].url, /profiles\/76561198000000001\/stats\/730\/achievements\/$/);
+  assert.deepEqual(A.steamAchievementsUrls('', 'abc'), []);
+  const now = Date.now();
+  assert.equal(A.achievementsCacheState(
+    { at: new Date(now - 3600e3).toISOString(), list: [1] }, now).fresh, true);
+  assert.equal(A.achievementsCacheState(
+    { at: new Date(now - 7 * 3600e3).toISOString(), list: [1] }, now).fresh, false);
+  assert.equal(A.achievementsCacheState(
+    { at: new Date(now - 20 * 60e3).toISOString(), error: 'x' }, now).fresh, false);
+});
+test('Steam conta: DLC confirmado marcado, jogo parecido mantido', () => {
+  const meta = {
+    4162040: { name: 'Zenless Zone Zero', type: 'game' },
+    4162100: { name: 'Zenless Zone Zero - Pacote de Teste', type: 'dlc',
+      isDlc: true, parentAppid: '4162040', parentName: 'Zenless Zone Zero' },
+    999001: { name: 'Zenless Zone Zero II', type: 'game' },
+  };
+  const games = A.steamAccountGames(['4162040', '4162100', '999001'], meta);
+  assert.equal(games.length, 3); // agrupar fora da grade é do groupDlcs
+  assert.equal(games.find(g => g.appid === '4162100').isDlc, true);
+  assert.equal(games.find(g => g.appid === '4162100').parentAppid, '4162040');
+  assert.equal(games.find(g => g.appid === '999001').isDlc, false);
+  assert.ok(games[0].iconCandidates.length > 0);
 });
