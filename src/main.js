@@ -21,60 +21,141 @@ function saveStore() {
 }
 function notify() { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('state:updated'); }
 
-// ---------- Atualização automática (GitHub Releases) ----------
-// Só no app empacotado/instalado. Em dev (npm start) e no pacote portátil
-// antigo, nada é verificado. Erros de rede são silenciosos: só log + estado
-// discreto na tela de configurações, nunca travam o launcher.
-let autoUpdater = null;
+// ---------- Atualização automática (manifesto no repositório) ----------
+// Atualizador próprio, sem instalador: lê o update.json no repositório,
+// baixa o app.asar novo em base64 (poucos KB), confere o SHA-256 e só
+// então oferece "Atualizar e reiniciar". A troca do resources/app.asar é
+// feita por um script auxiliar desacoplado que espera o app fechar, faz
+// backup (.bak), substitui, relança o app e restaura o backup se falhar.
+// Só no app empacotado; em dev (npm start) nada é verificado. Erros de
+// rede são silenciosos: só log + estado discreto nas configurações.
+const { UPDATE_MANIFEST_URL, validateManifest, evaluateManifest, verifySha256 } = require('./lib/updater');
 let updateState = {
   status: app.isPackaged ? 'idle' : 'dev', // idle|checking|available|downloading|downloaded|not-available|error|dev
   currentVersion: app.getVersion(),
   availableVersion: null,
   percent: null,
-  message: app.isPackaged ? '' : 'Atualização automática só funciona na versão instalada.',
+  notes: '',
+  message: app.isPackaged ? '' : 'Atualização automática só funciona na versão empacotada.',
 };
+let pendingUpdate = null; // { version, asarPath, sha256 } já baixado e conferido
 function setUpdateState(patch) {
   updateState = { ...updateState, ...patch, currentVersion: app.getVersion() };
   if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('update:status', updateState);
   return updateState;
 }
-function setupAutoUpdater() {
-  if (!app.isPackaged) return;
-  try { ({ autoUpdater } = require('electron-updater')); }
-  catch (e) { console.log('[update] electron-updater indisponível:', e.message); return; }
-  autoUpdater.autoDownload = true;          // baixa em segundo plano
-  autoUpdater.autoInstallOnAppQuit = true; // se fechar sem clicar, instala ao sair
-  autoUpdater.on('checking-for-update', () =>
-    setUpdateState({ status: 'checking', message: 'Verificando atualizações…' }));
-  autoUpdater.on('update-available', info =>
-    setUpdateState({ status: 'available', availableVersion: info.version, percent: 0,
-      message: `Atualização disponível: versão ${info.version}. Baixando em segundo plano…` }));
-  autoUpdater.on('download-progress', p =>
-    setUpdateState({ status: 'downloading', percent: Math.round(p.percent),
-      message: `Baixando atualização… ${Math.round(p.percent)}%` }));
-  autoUpdater.on('update-downloaded', info =>
-    setUpdateState({ status: 'downloaded', availableVersion: info.version, percent: 100,
-      message: `Atualização baixada: versão ${info.version} pronta para instalar.` }));
-  autoUpdater.on('update-not-available', () =>
-    setUpdateState({ status: 'not-available', availableVersion: null, percent: null,
-      message: 'Você já está na versão mais recente.' }));
-  autoUpdater.on('error', err => {
-    console.log('[update] erro ao verificar/baixar atualização:', err && err.message);
-    setUpdateState({ status: 'error', percent: null,
-      message: 'Não foi possível verificar atualizações agora. Tente de novo mais tarde.' });
-  });
+function updateErrorState() {
+  return setUpdateState({ status: 'error', percent: null,
+    message: 'Não foi possível verificar atualizações agora. Tente de novo mais tarde.' });
+}
+async function fetchText(url) {
+  // Cache-bust: o raw do GitHub pode servir cópia em cache por alguns minutos.
+  const sep = url.includes('?') ? '&' : '?';
+  const res = await fetch(`${url}${sep}t=${Date.now()}`, { signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
 }
 async function checkForUpdates() {
   if (!app.isPackaged) return setUpdateState({ status: 'dev' });
-  if (!autoUpdater) setupAutoUpdater();
-  if (!autoUpdater) return setUpdateState({ status: 'error',
-    message: 'Atualizador indisponível nesta instalação.' });
   if (['checking', 'downloading', 'downloaded'].includes(updateState.status)) return updateState;
-  try { await autoUpdater.checkForUpdates(); }
-  catch (err) { // o evento 'error' já registrou; aqui é só não propagar
-    console.log('[update] checkForUpdates falhou:', err && err.message);
+  setUpdateState({ status: 'checking', message: 'Verificando atualizações…' });
+  try {
+    const manifest = validateManifest(JSON.parse(await fetchText(UPDATE_MANIFEST_URL)));
+    const verdict = evaluateManifest(app.getVersion(), manifest);
+    if (verdict === 'none') {
+      return setUpdateState({ status: 'not-available', availableVersion: null, percent: null, notes: '',
+        message: 'Você já está na versão mais recente.' });
+    }
+    if (verdict === 'needs-full') {
+      return setUpdateState({ status: 'error', availableVersion: manifest.version, percent: null,
+        message: `A versão ${manifest.version} exige baixar o pacote completo de novo (sua versão é antiga demais para a atualização leve).` });
+    }
+    setUpdateState({ status: 'available', availableVersion: manifest.version, percent: 0, notes: manifest.notes,
+      message: `Atualização disponível: versão ${manifest.version}. Baixando…` });
+    setUpdateState({ status: 'downloading', percent: 50, message: 'Baixando atualização…' });
+    const b64 = (await fetchText(manifest.asarUrl)).replace(/\s+/g, '');
+    const asar = Buffer.from(b64, 'base64');
+    // Nunca aplicar sem o hash conferido.
+    if (!asar.length || !verifySha256(asar, manifest.sha256)) {
+      console.log('[update] pacote baixado não confere com o SHA-256 do manifesto; descartado.');
+      return updateErrorState();
+    }
+    const dir = path.join(app.getPath('userData'), 'updates');
+    fs.mkdirSync(dir, { recursive: true });
+    const asarPath = path.join(dir, `app-${manifest.version}.asar`);
+    fs.writeFileSync(asarPath, asar);
+    pendingUpdate = { version: manifest.version, asarPath, sha256: manifest.sha256 };
+    return setUpdateState({ status: 'downloaded', availableVersion: manifest.version, percent: 100,
+      notes: manifest.notes,
+      message: `Atualização baixada: versão ${manifest.version} pronta para instalar.${manifest.notes ? ` ${manifest.notes}` : ''}` });
+  } catch (err) {
+    console.log('[update] verificação falhou:', err && err.message);
+    return updateErrorState();
   }
-  return updateState;
+}
+// Script auxiliar (PowerShell) que espera este processo fechar, troca o
+// app.asar com backup e relança o app. Caminhos vão por variáveis de
+// ambiente para não precisar escapar aspas no script gerado.
+function applyPendingUpdate() {
+  if (!pendingUpdate || updateState.status !== 'downloaded') return updateState;
+  const targetAsar = path.join(process.resourcesPath || '', 'app.asar');
+  if (!isWin || !process.resourcesPath || !fs.existsSync(targetAsar)) {
+    return setUpdateState({ status: 'error',
+      message: 'Não foi possível aplicar a atualização nesta instalação.' });
+  }
+  // Confere o hash de novo na hora de aplicar (arquivo pode ter mudado).
+  try {
+    if (!verifySha256(fs.readFileSync(pendingUpdate.asarPath), pendingUpdate.sha256)) {
+      console.log('[update] hash não confere na aplicação; atualização descartada.');
+      pendingUpdate = null;
+      return updateErrorState();
+    }
+  } catch (err) {
+    console.log('[update] não foi possível reler o pacote baixado:', err && err.message);
+    return updateErrorState();
+  }
+  const dir = path.join(app.getPath('userData'), 'updates');
+  const scriptPath = path.join(dir, 'apply-update.ps1');
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    'try { Wait-Process -Id ([int]$env:LUME_UPDATE_PID) -Timeout 60 -ErrorAction SilentlyContinue } catch {}',
+    'Start-Sleep -Milliseconds 500',
+    '$target = $env:LUME_UPDATE_TARGET',
+    '$source = $env:LUME_UPDATE_SOURCE',
+    '$backup = "$target.bak"',
+    '$ok = $false',
+    'for ($i = 0; $i -lt 20 -and -not $ok; $i++) {',
+    '  try {',
+    '    Copy-Item -LiteralPath $target -Destination $backup -Force',
+    '    Copy-Item -LiteralPath $source -Destination $target -Force',
+    '    $ok = $true',
+    '  } catch { Start-Sleep -Milliseconds 500 }',
+    '}',
+    'if (-not $ok) {',
+    '  try { if (Test-Path -LiteralPath $backup) { Copy-Item -LiteralPath $backup -Destination $target -Force } } catch {}',
+    '}',
+    'Start-Process -FilePath $env:LUME_UPDATE_EXE',
+    '',
+  ].join('\r\n');
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(scriptPath, script, 'utf8');
+    const child = spawn('powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
+      { detached: true, stdio: 'ignore', windowsHide: true,
+        env: { ...process.env,
+          LUME_UPDATE_PID: String(process.pid),
+          LUME_UPDATE_TARGET: targetAsar,
+          LUME_UPDATE_SOURCE: pendingUpdate.asarPath,
+          LUME_UPDATE_EXE: process.execPath } });
+    child.unref();
+  } catch (err) {
+    console.log('[update] não foi possível iniciar o aplicador:', err && err.message);
+    return updateErrorState();
+  }
+  const result = setUpdateState({ message: 'Instalando a atualização e reiniciando…' });
+  setTimeout(() => app.quit(), 300);
+  return result;
 }
 
 // ---------- Detecção ----------
@@ -285,14 +366,7 @@ function toggleOverlay() {
 ipcMain.handle('state:get', () => publicState());
 ipcMain.handle('update:get', () => updateState);
 ipcMain.handle('update:check', () => checkForUpdates());
-ipcMain.handle('update:install', () => {
-  if (autoUpdater && updateState.status === 'downloaded') {
-    // Fecha o launcher, instala a versão baixada e reabre já atualizado.
-    setImmediate(() => autoUpdater.quitAndInstall(false, true));
-    return { ...updateState, message: 'Instalando a atualização e reiniciando…' };
-  }
-  return updateState;
-});
+ipcMain.handle('update:install', () => applyPendingUpdate());
 ipcMain.handle('games:rescan', async () => { await scanGames(); return publicState(); });
 ipcMain.handle('overlay:toggle', () => toggleOverlay());
 ipcMain.handle('game:favorite', (_e, id) => {
@@ -374,7 +448,6 @@ app.whenReady().then(async () => {
   await scanGames();
   createMainWindow();
   createOverlayWindow();
-  setupAutoUpdater();
   if (app.isPackaged) setTimeout(() => { checkForUpdates(); }, 3000);
   const ok = globalShortcut.register('F9', toggleOverlay);
   if (!ok) overlayData.status = 'Não foi possível registrar o atalho global F9 (outro app pode estar usando). Use o botão Overlay no launcher.';
