@@ -1,6 +1,6 @@
 {
   "name": "lume-game-launcher",
-  "version": "0.3.2",
+  "version": "0.4.1",
   "description": "Launcher global de jogos para Windows (Steam, Epic e manual) estilo PS5",
   "main": "src/main.js",
   "author": "Lume",
@@ -8,14 +8,17 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
-    "package:win": "electron-packager . \"Lume Launcher\" --platform=win32 --arch=x64 --out=dist --overwrite --asar --icon=build-icon.ico --extra-resource=vendor/presentmon --ignore=\"^/dist($|/)\" --ignore=\"^/test($|/)\" --ignore=\"^/node_modules($|/)\" --ignore=\"^/vendor($|/)\" --ignore=\"^/scripts($|/)\" --ignore=\"^/updates($|/)\" --ignore=\"^/update\\.json$\" --ignore=\"^/release\\.yml$\" --ignore=\"^/\\.github($|/)\" --ignore=\"^/build($|/)\" --ignore=\"^/\\.gitignore$\" --ignore=\"^/package-lock\\.json$\" --ignore=\"\\.zip$\" --ignore=\"^/build-icon\\.(ico|png)$\" --ignore=\"^/README\\.md$\"",
+    "build:app": "node scripts/build-app.js",
+    "package:win": "node scripts/build-app.js && electron-packager build-app \"Lume Launcher\" --platform=win32 --arch=x64 --out=dist --overwrite --asar --icon=build-icon.ico --extra-resource=vendor/presentmon",
+    "package:win:src": "electron-packager . \"Lume Launcher\" --platform=win32 --arch=x64 --out=dist --overwrite --asar --icon=build-icon.ico --extra-resource=vendor/presentmon --ignore=\"^/dist($|/)\" --ignore=\"^/build-app($|/)\" --ignore=\"^/test($|/)\" --ignore=\"^/node_modules($|/)\" --ignore=\"^/vendor($|/)\" --ignore=\"^/scripts($|/)\" --ignore=\"^/updates($|/)\" --ignore=\"^/update\\.json$\" --ignore=\"^/release\\.yml$\" --ignore=\"^/\\.github($|/)\" --ignore=\"^/build($|/)\" --ignore=\"^/\\.gitignore$\" --ignore=\"^/package-lock\\.json$\" --ignore=\"\\.zip$\" --ignore=\"^/build-icon\\.(ico|png)$\" --ignore=\"^/README\\.md$\"",
     "dist:win": "node scripts/prepare-icon.js && node scripts/prepare-presentmon.js && electron-builder --win nsis --x64",
     "publish:win": "node scripts/prepare-icon.js && node scripts/prepare-presentmon.js && electron-builder --win nsis --x64 --publish always"
   },
   "devDependencies": {
     "@electron/packager": "^18.3.6",
     "electron": "^35.0.0",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2"
   },
   "productName": "Lume Launcher",
   "repository": {
