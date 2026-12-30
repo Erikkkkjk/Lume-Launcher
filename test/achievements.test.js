@@ -104,3 +104,98 @@ test('discoverLocalAchievementAppIds varre bases e só traz quem tem arquivo', (
   assert.match(found['1245620'][0], /CODEX\\1245620\\achievements\.ini$/);
   assert.deepEqual(H.discoverLocalAchievementAppIds({}, fake), {});
 });
+
+// ---------- v0.4.5: Hydra DB, SKIDROW, appid na pasta, motivo ----------
+test('SKIDROW INI: State=1 é desbloqueio', () => {
+  const list = H.parseAchievementsIni(fx('skidrow-achievements.ini'));
+  assert.deepEqual(list.map(a => [a.apiName, a.achieved]),
+    [['ACH_FIRST_BLOOD', true], ['ACH_BOSS_SLAYER', false]]);
+  assert.equal(list[0].unlockTime, 1798000100);
+});
+test('Hydra LevelDB: extrai gameAchievements sem vazar auth', () => {
+  const byAppid = H.parseHydraAchievementsText(fx('hydra-leveldb.log.txt'));
+  assert.deepEqual(Object.keys(byAppid), ['1145360']);
+  const list = byAppid['1145360'];
+  assert.equal(list.length, 2);
+  assert.equal(list[0].achieved, true);
+  assert.equal(list[0].name, 'Primeiro Sangue');
+  assert.match(list[0].icon, /abc\.jpg$/);
+  assert.equal(list[1].achieved, false);
+  assert.ok(!JSON.stringify(byAppid).includes('NAO_VAZAR'));
+  assert.deepEqual(H.parseHydraAchievementsText('lixo sem nada'), {});
+});
+test('readHydraAchievements lê AppData do Hydra (fs falso)', () => {
+  const logPath = 'C:\\Users\\Erik\\AppData\\Roaming\\hydralauncher\\hydra-db\\000003.log';
+  const dirs = {
+    'C:\\Users\\Erik\\AppData\\Roaming\\hydralauncher': [
+      { name: 'hydra-db', isDirectory: () => true }],
+    'C:\\Users\\Erik\\AppData\\Roaming\\hydralauncher\\hydra-db': [
+      { name: '000003.log', isDirectory: () => false }],
+  };
+  const fake = {
+    readdirSync: p => {
+      if (!(p in dirs)) throw new Error('ENOENT');
+      return dirs[p];
+    },
+    statSync: p => ({ size: p === logPath ? 2048 : 0 }),
+    readFileSync: p => {
+      if (p === logPath) return fx('hydra-leveldb.log.txt');
+      throw new Error('ENOENT');
+    },
+  };
+  const env = { APPDATA: 'C:\\Users\\Erik\\AppData\\Roaming' };
+  const res = H.readHydraAchievements(env, '1145360', fake);
+  assert.equal(res.found, true);
+  assert.equal(res.list.filter(a => a.achieved).length, 1);
+  const miss = H.readHydraAchievements(env, '730', fake);
+  assert.equal(miss.found, false);
+  assert.match(miss.reason, /Hydra/);
+  assert.deepEqual(Object.keys(H.discoverHydraAchievementAppIds(env, fake)), ['1145360']);
+});
+test('appid na pasta do jogo + motivo quando não há fonte', () => {
+  const files = {
+    'c:\\hydra\\moonsweepers\\steam_settings\\steam_appid.txt': '1234560\n',
+  };
+  const fake = {
+    readFileSync: p => {
+      const hit = files[p.toLowerCase()];
+      if (hit === undefined) throw new Error('ENOENT');
+      return hit;
+    },
+    readdirSync: () => { throw new Error('ENOENT'); },
+  };
+  assert.equal(H.detectAppIdInInstallDir('C:\\Hydra\\MoonSweepers', fake), '1234560');
+  const res = H.readLocalAchievements({}, '', 'C:\\Hydra\\MoonSweepers', fake);
+  assert.equal(res.appid, '1234560');
+  assert.equal(res.list.length, 0);
+  assert.match(res.reason, /emuladores/);
+  assert.match(res.reason, /Hydra/);
+  assert.deepEqual(res.summary, { unlocked: 0, total: 0 });
+});
+test('readLocalAchievements junta emulador + Hydra pelo appid', () => {
+  const env = { APPDATA: 'C:\\Users\\Erik\\AppData\\Roaming', PUBLIC: 'C:\\Users\\Public' };
+  const logPath = 'C:\\Users\\Erik\\AppData\\Roaming\\hydralauncher\\hydra-db\\000003.log';
+  const fake = {
+    readdirSync: p => {
+      const dirs = {
+        'C:\\Users\\Erik\\AppData\\Roaming\\hydralauncher': [{ name: 'hydra-db', isDirectory: () => true }],
+        'C:\\Users\\Erik\\AppData\\Roaming\\hydralauncher\\hydra-db': [{ name: '000003.log', isDirectory: () => false }],
+      };
+      if (!(p in dirs)) throw new Error('ENOENT');
+      return dirs[p];
+    },
+    statSync: p => ({ size: p === logPath ? 2048 : 0 }),
+    readFileSync: p => {
+      if (p === logPath) return fx('hydra-leveldb.log.txt');
+      if (p.toLowerCase().endsWith('steam\\codex\\1145360\\achievements.ini')) {
+        return fx('codex-achievements.ini');
+      }
+      throw new Error('ENOENT');
+    },
+  };
+  const res = H.readLocalAchievements(env, '1145360', 'C:\\Hydra\\Hades', fake);
+  assert.deepEqual(res.sources.map(s => s.kind).sort(), ['emulator', 'hydra']);
+  assert.equal(res.summary.total, 2);
+  assert.equal(res.summary.unlocked, 1);
+  assert.equal(res.reason, '');
+});
