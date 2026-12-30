@@ -9,12 +9,16 @@
 <body>
 <div id="bg"></div><div id="bgShade"></div>
 <header>
-  <div class="brand"><span class="logo">◆</span><div><h1>Lume Launcher</h1><p>Steam · Epic · seus jogos</p></div></div>
+  <nav id="tabs" aria-label="Seções">
+    <button data-tab="recent" class="active">Recentes</button>
+    <button data-tab="library">Biblioteca</button>
+    <button data-tab="favorite">Favoritos</button>
+  </nav>
   <div class="headerActions">
     <input id="search" type="search" placeholder="Buscar jogo…" aria-label="Buscar jogo">
     <button id="overlayBtn" title="Mostrar/ocultar overlay (F9)">Overlay F9</button>
-    <button id="addBtn">+ Jogo manual</button>
-    <button id="rescanBtn">Atualizar</button>
+    <button id="addBtn" title="Adicionar jogo de fora das lojas pelo executável">+ Jogo</button>
+    <button id="rescanBtn" title="Procurar jogos de novo">Atualizar</button>
     <button id="settingsBtn" aria-label="Configurações">⚙</button>
   </div>
 </header>
@@ -23,25 +27,30 @@
   <button id="updateInstallBtn" class="primary" hidden>Atualizar e reiniciar</button>
   <button id="updateDismissBtn" aria-label="Dispensar aviso de atualização">×</button>
 </div>
-<nav id="filters">
-  <button data-filter="all" class="active">Todos</button>
-  <button data-filter="recent">Recentes</button>
-  <button data-filter="favorite">Favoritos</button>
-  <button data-filter="steam">Steam</button>
-  <button data-filter="epic">Epic</button>
-  <button data-filter="manual">Manuais</button>
-</nav>
-<main>
-  <section id="library">
-    <div id="row" role="listbox" aria-label="Biblioteca de jogos"></div>
-    <div id="empty" hidden>
-      <h2>Nenhum jogo encontrado</h2>
-      <p>Confira se Steam/Epic estão instalados neste PC e clique em Atualizar, ou adicione um jogo manual pelo executável.</p>
-    </div>
+<nav id="filters" aria-label="Filtrar por biblioteca"></nav>
+
+<!-- Home / Recentes (estilo PS5): fileira no topo, hero nítido de fundo,
+     título grande embaixo e painel de detalhes só aqui. -->
+<main id="homeView">
+  <section id="homeMain">
+    <div id="row" role="listbox" aria-label="Jogos recentes"></div>
+    <p id="recentNotice" class="notice" hidden>Ainda sem sessões por aqui — mostrando sua biblioteca. Jogue pelo launcher e os recentes aparecem nesta tela.</p>
+    <div id="heroInfo"></div>
   </section>
   <aside id="detail"></aside>
 </main>
-<footer>Setas ← → navegam · Enter joga · F favorito · F9 overlay de FPS · dados só neste PC</footer>
+
+<!-- Biblioteca / Favoritos: grade de capas em tela cheia, sem painel. -->
+<main id="gridView" hidden>
+  <div id="grid" role="listbox" aria-label="Biblioteca de jogos"></div>
+  <div id="gridBar" hidden></div>
+</main>
+
+<div id="empty" hidden>
+  <h2>Nenhum jogo encontrado</h2>
+  <p>Confira se Steam/Epic estão instalados neste PC e clique em Atualizar, ou adicione um jogo de fora das lojas pelo executável.</p>
+</div>
+<footer>Setas navegam · Enter joga · F favorito · F9 overlay de FPS · dados só neste PC</footer>
 
 <div id="settingsModal" class="modal" hidden>
   <div class="modalCard">
