@@ -1,8 +1,8 @@
 # Lume Launcher — launcher global de jogos para Windows
 
-Launcher do Erik (v0.3.2, com **atualização automática** própria): visual estilo PS5 — home de Recentes com fileira de ícones que expandem e banner do jogo em tela cheia nítido, Biblioteca em grade de capas —, Steam + Epic + jogos de fora das lojas, afazeres por jogo, registro de sessões/tempo, overlay de FPS no **F9** e resumo de FPS da última sessão com dicas de desempenho.
+Launcher do Erik (v0.4.1, com **atualização automática** própria): visual estilo PS5 — home de Recentes com fileira de ícones que expandem e banner do jogo em tela cheia nítido, Biblioteca em grade de capas —, Steam + Epic + jogos de fora das lojas, afazeres por jogo, registro de sessões/tempo, overlay de FPS no **F9** e resumo de FPS da última sessão com dicas de desempenho.
 
-Tudo fica **só no seu PC**: sem conta, sem telemetria, sem notificações. Os dados (favoritos, afazeres, sessões, configurações) são salvos em JSON na pasta de dados do app (`%APPDATA%\lume-game-launcher\lume-launcher-data.json`).
+Tudo fica **só no seu PC**: sem telemetria e sem notificações. As contas Steam/Epic são opcionais (login sempre na página oficial de cada loja — o app **nunca pede sua senha**); tokens e dados (favoritos, afazeres, sessões, configurações) ficam só na pasta de dados do app (`%APPDATA%\lume-game-launcher\`), com o token da Epic criptografado pelo Windows (safeStorage) quando disponível. Nada disso vai para o repositório nem para o pacote.
 
 ## Como instalar (Windows 11)
 
@@ -14,7 +14,7 @@ Tudo fica **só no seu PC**: sem conta, sem telemetria, sem notificações. Os d
 
 O atualizador é próprio e leve — **não depende de instalador nem de GitHub Releases**:
 
-- Ao abrir, o launcher lê um manifesto pequeno (`update.json`) no repositório público do projeto. Se houver versão nova, ele baixa só o pacote do app (`app.asar`, poucos KB, publicado como texto em `updates/app.asar.b64`) — nada de baixar o ZIP inteiro de novo.
+- Ao abrir, o launcher lê um manifesto pequeno (`update.json`) no repositório público do projeto. Se houver versão nova, ele baixa só o pacote do app (`app.asar` compactado com gzip e publicado como texto em `updates/app.asar.b64`, desde a v0.3.3) — nada de baixar o ZIP inteiro de novo. O pacote baixado fica guardado como `app-<versão>.bin` na pasta de dados (nunca `.asar`: o Electron intercepta arquivos com essa extensão e o download quebrava com "Invalid package" até a v0.4.1 corrigir). Quem ainda está na v0.3.2 ou anterior precisa baixar o ZIP completo da v0.4.1 uma vez, porque o atualizador dessas versões está quebrado por esse bug; da v0.4.1 em diante as atualizações voltam a ser leves.
 - Antes de oferecer qualquer coisa, ele **confere o SHA-256** do pacote baixado com o do manifesto. Se não conferir, o pacote é descartado e nada é aplicado.
 - Com o pacote conferido, aparece um aviso no topo com o botão **Atualizar e reiniciar**. Ao clicar, o launcher fecha, um processo auxiliar troca o `resources\app.asar` (guardando backup `app.asar.bak`, restaurado se algo falhar) e reabre já na versão nova.
 - Seus dados (favoritos, afazeres, sessões, configurações) ficam fora da pasta do programa e **não são apagados** nas atualizações.
@@ -28,7 +28,9 @@ O atualizador é próprio e leve — **não depende de instalador nem de GitHub 
 ### Detecção de jogos
 - **Steam:** lê o caminho no registro (`HKCU\Software\Valve\Steam`), o `steamapps\libraryfolders.vdf` (todas as bibliotecas/discos) e cada `appmanifest_*.acf`. Capas e arte de fundo vêm da CDN pública da Steam pelo appid (`library_600x900`, `header`, `library_hero`) — precisa de internet na primeira exibição; depois o cache do app ajuda.
 - **Epic:** lê os manifests `.item` nas pastas derivadas do ambiente (`%ProgramData%`) e do registro do Epic Games Launcher, incluindo subpastas e jogos em outros drives; manifesto sem `DisplayName` usa o `AppName`, e jogo instalado com a flag de incompleto ligada não é mais descartado. A Epic não expõe capa local de forma padronizada, então esses jogos mostram um placeholder bonito com o nome (melhoria futura: buscar arte online).
-- **Fora das lojas:** botão **+ Jogo** → escolha o `.exe`. Dá para remover depois sem apagar o jogo.
+- **Conta Steam (opcional):** em ⚙ Configurações → Contas → **Conectar Steam** abre o login oficial da Steam (OpenID) e sincroniza a biblioteca da conta (possuídos, horas totais, capas), incluindo jogos não instalados com botão **Instalar** (`steam://install/<appid>`). A sincronização usa sua chave gratuita da Steam Web API (link nas configurações para criar); sem chave, só os instalados locais aparecem. Também detecta a conta já logada no Steam do PC (`loginusers.vdf`).
+- **Conta Epic (opcional):** **Conectar Epic** abre o login oficial da Epic e sincroniza a biblioteca da conta com capas; não instalados instalam pelo launcher da Epic. É uma integração **não oficial** (mesmo fluxo de launchers abertos como Heroic/Legendary): se a Epic mudar o sistema, pode quebrar até ajustarmos.
+- **Varredura do PC:** além das lojas, o launcher procura jogos instalados nas entradas de desinstalação do Windows e nas pastas comuns de jogos, ignorando desinstaladores/redistribuíveis/ajudantes, sem duplicar o que já veio da Steam/Epic. Banner/ícone são buscados automaticamente pelo nome na loja Steam; dá para trocar a capa manualmente (a escolha é lembrada) e remover um jogo da biblioteca sem desinstalar (a remoção é lembrada e a varredura não o traz de volta). O botão **+ Jogo** continua como alternativa manual.
 - Abrir: Steam usa `steam://rungameid/<appid>`, Epic usa a URI do Epic Games Launcher, manual abre o executável direto. O launcher minimiza ao abrir o jogo.
 
 ### Navegação
@@ -52,8 +54,9 @@ Recomendações para o overlay aparecer e medir bem:
 - Jogue pelo menos alguns minutos: amostras com menos de 30 quadros não viram resumo.
 
 ### Conquistas
-- **Steam:** opcional. Em ⚙ Configurações, informe seu **SteamID64** e uma **chave gratuita da Steam Web API** (steamcommunity.com/dev/apikey), com o perfil de jogos público. A chave fica só no seu PC. **Nunca informe sua senha** — o app não pede e não precisa.
-- **Epic/fora das lojas:** a Epic não expõe suas conquistas por API pública, então nesta versão não há conquistas automáticas da Epic. Use os afazeres para acompanhar objetivos.
+- **Steam:** com a conta conectada e a chave gratuita da Steam Web API (perfil de jogos público), conquistas e progresso vêm da Steam. A chave fica só no seu PC. **Nunca informe sua senha** — o app não pede e não precisa.
+- **Fora das lojas (estilo Hydra):** o launcher lê, **somente leitura**, os arquivos locais que emuladores comuns escrevem (Goldberg/GSE, CODEX, RUNE, EMPRESS, OnlineFix, SmartSteamEmu e similares) nas pastas conhecidas do Windows e casa pelo appid do jogo para mostrar nome, descrição e ícone. Desbloqueio novo durante a sessão vira um aviso dentro do launcher. Se o emulador do jogo não grava arquivo nenhum, nada aparece — nenhum dado é inventado.
+- **Epic:** a API de conquistas da Epic exige dados por jogo que o cliente do launcher não tem de forma confiável; quando ela não responde, o app orienta usar o overlay da Epic (Shift+F3) em vez de inventar progresso.
 
 ## Stack escolhida e por quê
 
@@ -64,12 +67,12 @@ Recomendações para o overlay aparecer e medir bem:
 - O preço é o tamanho: a pasta tem ~286 MB (runtime do Chromium). Para um launcher pessoal, é aceitável nesta v1; migrar para Tauri depois é um caminho de otimização.
 - O executável não é assinado (sem certificado pago), por isso o SmartScreen avisa. O pacote é gerado a partir do Linux com o @electron/packager; como a integração daqui só envia arquivos de texto ao repositório, a atualização viaja como `app.asar` em base64 (texto), e o ZIP completo é entregue direto ao Erik quando necessário.
 
-## Limitações conhecidas (v0.3.2)
+## Limitações conhecidas (v0.4.1)
 
 - Não foi testado em um Windows real pelo desenvolvedor (ambiente de build é Linux): detecção, F9 global, PresentMon e abertura via URIs precisam da sua validação no PC. Relate o que acontecer que ajustamos.
-- Capas da Epic/fora das lojas são placeholders (sem arte automática ainda).
-- Tempo de jogo conta apenas sessões abertas pelo launcher (não importa o histórico da Steam/Epic).
-- Conquistas automáticas só da Steam e só com chave + perfil público.
+- A integração com a conta Epic é não oficial e pode quebrar se a Epic mudar o sistema de login/biblioteca.
+- Conquistas da Epic podem não sincronizar (limitação da API dela); as da Steam exigem chave + perfil de jogos público; as de fora das lojas dependem de o emulador gravar os arquivos locais.
+- A varredura pode não achar um jogo pequeno fora das pastas comuns sem internet na primeira vez (a confirmação pelo nome usa a loja Steam), e pode esconder uma edição homônima ao deduplicar pelo nome.
 - O overlay pode não aparecer em tela cheia exclusiva; use borderless.
 - A medição de FPS pode exigir executar como administrador, dependendo das permissões ETW do PC.
 - Sem assinatura digital: SmartScreen avisa na primeira abertura.
@@ -94,9 +97,9 @@ npm run dist:win  # instalador NSIS em release\ (sem publicar)
 
 ### Publicar uma versão nova (fluxo de atualização)
 
-1. Suba a versão no `package.json` (ex.: `0.3.0` → `0.4.0`) — e no `package-lock.json`, via `npm install --package-lock-only`.
-2. Rode os testes (`npm test`) e reempacote a pasta portátil (`npm run package:win`).
-3. Gere `updates/app.asar.b64` a partir do `resources/app.asar` do pacote (base64 quebrado em linhas) e atualize o `update.json` na raiz: `version` nova, `notes` curtas em pt-BR, `asarUrl` apontando para o `updates/app.asar.b64` no repositório e `sha256` do `app.asar` binário. Confira que o base64 decodifica para um arquivo com o mesmo SHA-256.
+1. Suba a versão no `package.json` — e no `package-lock.json`, via `npm install --package-lock-only`.
+2. Rode os testes (`npm test`) e reempacote a pasta portátil (`npm run package:win`, que minifica o código via `scripts/build-app.js` — o fonte em `src/` continua legível).
+3. Gere `updates/app.asar.b64` a partir do `resources/app.asar` do pacote: **gzip do asar, depois base64** (formato desde a v0.3.3; manifesto com `"encoding": "gzip"` e `sha256` do asar **descompactado**). Atualize o `update.json`: `version`, `notes` em pt-BR, `asarUrl`, `sha256`, `encoding` e `minVersion` quando a versão exigir um atualizador mais novo. Confira que o payload descompacta para um arquivo com o mesmo SHA-256.
 4. Envie ao repositório os arquivos alterados, incluindo `update.json` e `updates/app.asar.b64`. Quem já tem o launcher recebe a atualização na próxima abertura (ou pelo botão **Verificar atualizações**).
 
 A atualização automática só funciona na versão **empacotada** (não em `npm start`). Se a versão nova exigir runtime/arquivos novos além do código do app, use o campo `minVersion` do manifesto para forçar o download do pacote completo em versões antigas demais.
