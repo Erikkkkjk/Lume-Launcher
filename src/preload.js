@@ -1,4 +1,10 @@
 const { contextBridge, ipcRenderer } = require('electron');
+const library = require('./lib/library');
+contextBridge.exposeInMainWorld('lumeLibrary', {
+  availableSources: games => library.availableSources(games),
+  visibleGames: (games, opts) => library.visibleGames(games, opts),
+  sourceNames: library.SOURCE_NAMES,
+});
 contextBridge.exposeInMainWorld('launcher', {
   getState: () => ipcRenderer.invoke('state:get'),
   rescan: () => ipcRenderer.invoke('games:rescan'),
