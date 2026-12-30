@@ -77,6 +77,7 @@ const {
   manifestMirrorUrls, packageMirrorUrls, describeUpdateError, updateError,
   validateManifest, evaluateManifest, verifySha256,
   payloadFileName, isStalePayloadFileName,
+  buildApplyBatchScript, parseUpdateResult, startupUpdateMessage,
 } = require('./lib/updater');
 // original-fs ignora a interceptação .asar do Electron. Só é usado para
 // apagar payloads antigos app-*.asar e conferir o resources/app.asar;
@@ -105,7 +106,38 @@ let updateState = {
   percent: null,
   notes: '',
   message: app.isPackaged ? '' : 'Atualização automática só funciona na versão empacotada.',
+  // Resultado da última tentativa de atualização (lido na abertura a
+  // partir do que o aplicador gravou); aparece nas configurações.
+  lastResultMessage: '',
 };
+// Arquivos do aplicador de atualização, todos em userData/updates:
+// o .cmd desacoplado, o log, o resultado, o marcador de início e a
+// pendência registrada antes de fechar (para detectar aplicador que
+// não concluiu).
+const updateFile = name => path.join(updatesDir(), name);
+function appendUpdateLog(line) {
+  try {
+    fs.mkdirSync(updatesDir(), { recursive: true });
+    fs.appendFileSync(updateFile('update-log.txt'),
+      `[${new Date().toISOString()}] ${line}\r\n`, 'utf8');
+  } catch {}
+}
+// Na abertura: lê o resultado/pendência da última atualização, mostra
+// nas configurações o que aconteceu e limpa os registros (o log fica).
+function readStartupUpdateResult() {
+  let result = null;
+  let pending = null;
+  try { result = parseUpdateResult(fs.readFileSync(updateFile('update-result.json'), 'utf8')); } catch {}
+  try { pending = JSON.parse(fs.readFileSync(updateFile('update-pending.json'), 'utf8')); } catch {}
+  const message = startupUpdateMessage(result, pending, app.getVersion());
+  if (message) {
+    setUpdateState({ lastResultMessage: message });
+    appendUpdateLog(`abertura na versão ${app.getVersion()}: ${message}`);
+  }
+  for (const name of ['update-result.json', 'update-pending.json', 'apply-started.marker']) {
+    try { fs.unlinkSync(updateFile(name)); } catch {}
+  }
+}
 let pendingUpdate = null; // { version, payloadPath, sha256 } já baixado e conferido
 function setUpdateState(patch) {
   updateState = { ...updateState, ...patch, currentVersion: app.getVersion() };
@@ -233,10 +265,16 @@ async function checkForUpdates() {
     return updateErrorState(err);
   }
 }
-// Script auxiliar (PowerShell) que espera este processo fechar, troca o
-// app.asar com backup e relança o app. Caminhos vão por variáveis de
-// ambiente para não precisar escapar aspas no script gerado.
-function applyPendingUpdate() {
+// Aplica a atualização baixada: grava o aplicador .cmd desacoplado
+// (buildApplyBatchScript em lib/updater.js), lança via `start` para ele
+// nascer independente deste processo e SÓ fecha o app depois que o
+// aplicador confirma que iniciou (marcador). O aplicador espera este
+// processo encerrar, troca o resources/app.asar com backup/rollback,
+// relança o executável em todos os caminhos e grava log + resultado em
+// userData/updates. Se o aplicador nem iniciar, o app continua aberto e
+// avisa — nunca fecha para o nada (bug real da v0.4.1, em que o script
+// PowerShell antigo falhava em silêncio e o launcher não reabria).
+async function applyPendingUpdate() {
   if (!pendingUpdate || updateState.status !== 'downloaded') return updateState;
   const targetAsar = path.join(process.resourcesPath || '', 'app.asar');
   const targetExists = process.resourcesPath
@@ -257,46 +295,65 @@ function applyPendingUpdate() {
     return updateErrorState(err);
   }
   const dir = updatesDir();
-  const scriptPath = path.join(dir, 'apply-update.ps1');
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    'try { Wait-Process -Id ([int]$env:LUME_UPDATE_PID) -Timeout 60 -ErrorAction SilentlyContinue } catch {}',
-    'Start-Sleep -Milliseconds 500',
-    '$target = $env:LUME_UPDATE_TARGET',
-    '$source = $env:LUME_UPDATE_SOURCE',
-    '$backup = "$target.bak"',
-    '$ok = $false',
-    'for ($i = 0; $i -lt 20 -and -not $ok; $i++) {',
-    '  try {',
-    '    Copy-Item -LiteralPath $target -Destination $backup -Force',
-    '    Copy-Item -LiteralPath $source -Destination $target -Force',
-    '    $ok = $true',
-    '  } catch { Start-Sleep -Milliseconds 500 }',
-    '}',
-    'if (-not $ok) {',
-    '  try { if (Test-Path -LiteralPath $backup) { Copy-Item -LiteralPath $backup -Destination $target -Force } } catch {}',
-    '}',
-    'Start-Process -FilePath $env:LUME_UPDATE_EXE',
-    '',
-  ].join('\r\n');
+  const scriptPath = updateFile('apply-update.cmd');
+  const markerPath = updateFile('apply-started.marker');
   try {
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(scriptPath, script, 'utf8');
-    const child = spawn('powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
+    for (const name of ['apply-started.marker', 'update-result.json']) {
+      try { fs.unlinkSync(updateFile(name)); } catch {}
+    }
+    fs.writeFileSync(scriptPath, buildApplyBatchScript(), 'utf8');
+    // Pendência registrada antes de fechar: se o aplicador não concluir,
+    // a próxima abertura detecta e avisa nas configurações.
+    fs.writeFileSync(updateFile('update-pending.json'), JSON.stringify({
+      from: app.getVersion(), to: pendingUpdate.version, at: new Date().toISOString(),
+    }), 'utf8');
+    appendUpdateLog(`aplicação solicitada: de ${app.getVersion()} para ${pendingUpdate.version}`);
+    // `start` cria o aplicador como processo independente (não morre
+    // junto com o app nem fica preso a job object do processo pai).
+    // Caminhos vão por variáveis de ambiente; o único caminho na linha
+    // de comando é o do script, entre aspas.
+    const child = spawn('cmd.exe',
+      ['/d', '/s', '/c', `start "" /min "${scriptPath}"`],
       { detached: true, stdio: 'ignore', windowsHide: true,
+        windowsVerbatimArguments: true,
         env: { ...process.env,
           LUME_UPDATE_PID: String(process.pid),
           LUME_UPDATE_TARGET: targetAsar,
           LUME_UPDATE_SOURCE: pendingUpdate.payloadPath,
-          LUME_UPDATE_EXE: process.execPath } });
+          LUME_UPDATE_EXE: process.execPath,
+          LUME_UPDATE_LOG: updateFile('update-log.txt'),
+          LUME_UPDATE_RESULT: updateFile('update-result.json'),
+          LUME_UPDATE_MARKER: markerPath,
+          LUME_UPDATE_FROM: app.getVersion(),
+          LUME_UPDATE_TO: pendingUpdate.version } });
+    child.on('error', err => appendUpdateLog(`falha ao lançar o aplicador: ${err && err.message}`));
     child.unref();
   } catch (err) {
     console.log('[update] não foi possível iniciar o aplicador:', err && err.message);
+    appendUpdateLog(`falha ao preparar o aplicador: ${err && err.message}`);
     return updateErrorState(err);
   }
+  // Espera o aplicador confirmar que iniciou antes de fechar. Sem
+  // confirmação, o app fica aberto e explica — fechar para o nada foi
+  // exatamente o bug relatado.
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline && !fs.existsSync(markerPath)) {
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  if (!fs.existsSync(markerPath)) {
+    appendUpdateLog('aplicador não confirmou o início em 8s; app mantido aberto');
+    try { fs.unlinkSync(updateFile('update-pending.json')); } catch {}
+    return setUpdateState({ status: 'downloaded',
+      message: 'Não consegui iniciar o instalador da atualização, então o launcher continua aberto na versão atual. '
+        + 'Tente de novo; se repetir, baixe o instalador mais recente.' });
+  }
   const result = setUpdateState({ message: 'Instalando a atualização e reiniciando…' });
-  setTimeout(() => app.quit(), 300);
+  saveStore();
+  appendUpdateLog('aplicador confirmado; fechando o app para a troca');
+  // app.exit garante o encerramento (app.quit pode ser segurado por
+  // janelas/handlers); os dados já foram salvos acima.
+  setTimeout(() => app.exit(0), 250);
   return result;
 }
 
@@ -1644,8 +1701,27 @@ ipcMain.handle('game:achievements', async (_e, id) => {
   return fetchAchievements(game);
 });
 
+// Instância única, como Steam/Epic: abrir de novo só traz a janela
+// existente para a frente. O aplicador de atualização espera o processo
+// antigo encerrar antes de relançar, então a trava não bloqueia a
+// reabertura pós-atualização.
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWin && !mainWin.isDestroyed()) {
+      if (mainWin.isMinimized()) mainWin.restore();
+      mainWin.show();
+      mainWin.focus();
+    }
+  });
+}
+
 app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
   cleanupStaleUpdatePayloads();
+  readStartupUpdateResult();
   loadStore();
   rebuildGames(); // biblioteca salva aparece na hora
   createMainWindow();
