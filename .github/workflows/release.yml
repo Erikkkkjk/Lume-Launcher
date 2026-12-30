@@ -1,0 +1,64 @@
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v4
+
+      - name: Instalar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Verificar se a versão já foi publicada
+        id: check
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = node -p "require('./package.json').version"
+          Write-Host "Versão do package.json: $version"
+          gh release view "v$version" --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release v$version já existe. Nada a publicar (suba a versão no package.json para lançar outra)."
+            "exists=true" >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Host "Release v$version ainda não existe. Vai publicar."
+            "exists=false" >> $env:GITHUB_OUTPUT
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          exit 0
+
+      - name: Instalar dependências
+        run: npm install --no-audit --no-fund
+
+      - name: Rodar testes
+        run: npm test
+
+      - name: Gerar ícone e baixar PresentMon
+        if: steps.check.outputs.exists != 'true'
+        run: |
+          node scripts/prepare-icon.js
+          node scripts/prepare-presentmon.js
+
+      - name: Gerar instalador e publicar no GitHub Releases
+        if: steps.check.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win nsis --x64 --publish always
