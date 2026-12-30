@@ -171,7 +171,7 @@ function renderUpdate(u) {
   $('updateBanner').hidden = !showBanner;
   if (showBanner) {
     $('updateBannerText').textContent = ready
-      ? `✨ Atualização baixada: versão ${u.availableVersion} pronta.`
+      ? `✨ Atualização baixada: versão ${u.availableVersion} pronta.${u.notes ? ` ${u.notes}` : ''}`
       : `⬇️ ${u.message}`;
     $('updateInstallBtn').hidden = !ready;
   }
