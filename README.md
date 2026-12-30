@@ -1,22 +1,29 @@
 # Lume Launcher — launcher global de jogos para Windows
 
-Launcher do Erik (v0.4.2, com **atualização automática** própria): visual estilo PS5 — home de Recentes com fileira de ícones que expandem e banner do jogo em tela cheia nítido, Biblioteca em grade de capas —, Steam + Epic + jogos de fora das lojas, afazeres por jogo, registro de sessões/tempo, overlay de FPS no **F9** e resumo de FPS da última sessão com dicas de desempenho.
+Launcher do Erik (v0.4.3, **aplicativo instalável** no Windows, com **atualização automática** própria): visual estilo PS5 — home de Recentes com fileira de ícones que expandem e banner do jogo em tela cheia nítido, Biblioteca em grade de capas —, Steam + Epic + jogos de fora das lojas, afazeres por jogo, registro de sessões/tempo, overlay de FPS no **F9** e resumo de FPS da última sessão com dicas de desempenho.
 
-Tudo fica **só no seu PC**: sem telemetria e sem notificações. As contas Steam/Epic são opcionais (login sempre na página oficial de cada loja — o app **nunca pede sua senha**); tokens e dados (favoritos, afazeres, sessões, configurações) ficam só na pasta de dados do app (`%APPDATA%\lume-game-launcher\`), com o token da Epic criptografado pelo Windows (safeStorage) quando disponível. Nada disso vai para o repositório nem para o pacote.
+Tudo fica **só no seu PC**: sem telemetria e sem notificações. As contas Steam/Epic são opcionais (login sempre na página oficial de cada loja — o app **nunca pede sua senha**); tokens e dados (favoritos, afazeres, sessões, configurações) ficam só na pasta de dados do app (`%APPDATA%\Lume Launcher\`), com o token da Epic criptografado pelo Windows (safeStorage) quando disponível. Nada disso vai para o repositório nem para o pacote.
 
 ## Como instalar (Windows 11)
 
-1. Baixe o **`Lume-Launcher-Windows-x64.zip`**, extraia a pasta inteira para onde quiser (ex.: Documentos ou Área de Trabalho) e abra o **`Lume Launcher.exe`** dentro dela. Não precisa instalar nada.
-2. **Aviso do SmartScreen:** como o executável não tem assinatura digital de empresa, o Windows pode mostrar “O Windows protegeu seu PC” na primeira abertura. Clique em **Mais informações → Executar assim mesmo**. Isso é esperado para apps pessoais sem certificado pago.
-3. Mantenha a pasta do launcher num lugar onde seu usuário pode gravar arquivos (não coloque em `C:\Program Files`), porque a atualização automática troca um arquivo dentro dela.
+Desde a v0.4.3 o Lume Launcher é um **aplicativo instalado**, como a Steam ou a Epic:
+
+1. Baixe o **`Lume-Launcher-Setup.exe`** e abra. Ele instala **só para o seu usuário, sem pedir administrador**, em `%LocalAppData%\Programs\Lume Launcher` (dá para trocar a pasta no instalador, se quiser).
+2. O instalador cria **atalho na Área de Trabalho e no Menu Iniciar**, o launcher aparece em **Configurações → Aplicativos → Aplicativos instalados** (com desinstalador) e **abre sozinho ao terminar** a instalação.
+3. **Aviso do SmartScreen:** como o instalador não tem assinatura digital de empresa, o Windows pode mostrar “O Windows protegeu seu PC” na primeira abertura. Clique em **Mais informações → Executar assim mesmo**. Isso é esperado para apps pessoais sem certificado pago.
+4. **Seus dados são preservados:** favoritos, afazeres, sessões, configurações e contas conectadas ficam na pasta de dados (`%APPDATA%\Lume Launcher\`), fora da pasta do programa. Instalar por cima da versão portátil antiga, atualizar ou desinstalar **não apaga** esses dados (o desinstalador mantém a pasta de dados de propósito).
+5. Para **desinstalar**: Configurações → Aplicativos → Aplicativos instalados → Lume Launcher → Desinstalar (ou pelo Menu Iniciar). Os atalhos somem junto; se um dia quiser apagar também os dados, apague a pasta `%APPDATA%\Lume Launcher\` manualmente.
+6. Abrir o launcher de novo com ele já aberto só traz a janela existente para a frente (instância única, como Steam/Epic).
+
+**Alternativa portátil:** o `Lume-Launcher-Windows-x64.zip` continua existindo — extraia a pasta inteira para onde quiser e abra o `Lume Launcher.exe` dentro dela, sem instalar. Nesse caso, mantenha a pasta num lugar onde seu usuário pode gravar arquivos (não coloque em `C:\Program Files`), porque a atualização automática troca um arquivo dentro dela. O instalador é o caminho recomendado.
 
 ## Atualização automática
 
 O atualizador é próprio e leve — **não depende de instalador nem de GitHub Releases**:
 
-- Ao abrir, o launcher lê um manifesto pequeno (`update.json`) no repositório público do projeto. Se houver versão nova, ele baixa só o pacote do app (`app.asar` compactado com gzip e publicado como texto em `updates/app.asar.b64`, desde a v0.3.3) — nada de baixar o ZIP inteiro de novo. O pacote baixado fica guardado como `app-<versão>.bin` na pasta de dados (nunca `.asar`: o Electron intercepta arquivos com essa extensão e o download quebrava com "Invalid package" até a v0.4.1 corrigir). Quem ainda está na v0.3.2 ou anterior precisa baixar o ZIP completo da v0.4.1 uma vez, porque o atualizador dessas versões está quebrado por esse bug; da v0.4.1 em diante as atualizações voltam a ser leves.
+- Ao abrir, o launcher lê um manifesto pequeno (`update.json`) no repositório público do projeto. Se houver versão nova, ele baixa só o pacote do app (`app.asar` compactado com gzip e publicado como texto em `updates/app.asar.b64`, desde a v0.3.3) — nada de baixar o ZIP inteiro de novo. O pacote baixado fica guardado como `app-<versão>.bin` na pasta de dados (nunca `.asar`: o Electron intercepta arquivos com essa extensão e o download quebrava com "Invalid package" até a v0.4.1 corrigir). Quem ainda está na v0.3.2 ou anterior precisa instalar a versão nova uma vez pelo instalador (ou ZIP completo), porque o atualizador dessas versões está quebrado por esse bug; da v0.4.1 em diante as atualizações voltam a ser leves — e quem está na v0.4.1/v0.4.2, onde o relançamento pós-atualização podia falhar, recebe a correção do aplicador já na v0.4.3, mas o caminho garantido é instalar a v0.4.3 pelo `Lume-Launcher-Setup.exe`.
 - Antes de oferecer qualquer coisa, ele **confere o SHA-256** do pacote baixado com o do manifesto. Se não conferir, o pacote é descartado e nada é aplicado.
-- Com o pacote conferido, aparece um aviso no topo com o botão **Atualizar e reiniciar**. Ao clicar, o launcher fecha, um processo auxiliar troca o `resources\app.asar` (guardando backup `app.asar.bak`, restaurado se algo falhar) e reabre já na versão nova.
+- Com o pacote conferido, aparece um aviso no topo com o botão **Atualizar e reiniciar**. Ao clicar, um aplicador desacoplado é iniciado e o launcher **só fecha depois que ele confirma que começou**; o aplicador espera o processo encerrar, troca o `resources\app.asar` (guardando backup `app.asar.bak`, restaurado se algo falhar) e **relança o launcher em todos os casos** — na versão nova se deu certo, na antiga se algo falhou. Até a v0.4.2 esse passo podia falhar em silêncio e o launcher não reabria (bug real); desde a v0.4.3 ele grava **log** (`updates\update-log.txt` na pasta de dados) e o **resultado** da tentativa, que aparece em ⚙ Configurações na abertura seguinte. Se o aplicador nem iniciar, o launcher continua aberto e avisa, em vez de fechar para o nada.
 - Seus dados (favoritos, afazeres, sessões, configurações) ficam fora da pasta do programa e **não são apagados** nas atualizações.
 - Em ⚙ Configurações dá para ver a **versão atual** e tocar em **Verificar atualizações** a qualquer momento.
 - Sem internet ou com erro de rede, nada trava: o launcher abre normalmente, mostra um aviso discreto nas configurações e tenta de novo na próxima abertura.
@@ -60,14 +67,14 @@ Recomendações para o overlay aparecer e medir bem:
 
 ## Stack escolhida e por quê
 
-**Electron 35 + @electron/packager** (pasta portátil Windows x64) + **atualizador próprio** (manifesto `update.json` + `app.asar` em base64 no repositório, com conferência de SHA-256). A configuração do electron-builder e o workflow do GitHub Actions continuam no projeto como alternativa, mas a atualização não depende mais deles — as execuções do Actions ficaram presas na fila na conta nova, então o caminho leve e direto venceu.
+**Electron 35** com **instalador NSIS** (electron-builder, instalação por usuário) e pasta portátil alternativa (@electron/packager) + **atualizador próprio** (manifesto `update.json` + `app.asar` em base64 no repositório, com conferência de SHA-256). A configuração do electron-builder e o workflow do GitHub Actions continuam no projeto como alternativa, mas a atualização não depende mais deles — as execuções do Actions ficaram presas na fila na conta nova, então o caminho leve e direto venceu.
 
 - Neste ambiente havia Node.js, mas **não** havia .NET SDK nem Rust/cargo instalados. WPF com `EnableWindowsTargeting` e Tauri com `cargo-xwin` exigiriam instalar toolchains pesados e ainda assim têm atritos de cross-compile (WPF/WinUI e WebView2 no Tauri).
 - Electron empacota o executável Windows de forma confiável a partir do Linux, e a interface PS5 (animações, hero nítido, cards) é natural em HTML/CSS.
 - O preço é o tamanho: a pasta tem ~286 MB (runtime do Chromium). Para um launcher pessoal, é aceitável nesta v1; migrar para Tauri depois é um caminho de otimização.
 - O executável não é assinado (sem certificado pago), por isso o SmartScreen avisa. O pacote é gerado a partir do Linux com o @electron/packager; como a integração daqui só envia arquivos de texto ao repositório, a atualização viaja como `app.asar` em base64 (texto), e o ZIP completo é entregue direto ao Erik quando necessário.
 
-## Limitações conhecidas (v0.4.2)
+## Limitações conhecidas (v0.4.3)
 
 - Não foi testado em um Windows real pelo desenvolvedor (ambiente de build é Linux): detecção, F9 global, PresentMon e abertura via URIs precisam da sua validação no PC. Relate o que acontecer que ajustamos.
 - A integração com a conta Epic é não oficial e pode quebrar se a Epic mudar o sistema de login/biblioteca.
@@ -75,7 +82,7 @@ Recomendações para o overlay aparecer e medir bem:
 - A varredura é propositalmente conservadora fora das pastas de jogos (para não poluir a biblioteca com utilitários): um jogo exótico fora dessas pastas e sem correspondência na loja Steam pode não entrar sozinho — use o botão **+ Jogo**. Ela também pode esconder uma edição homônima ao deduplicar pelo nome.
 - O overlay pode não aparecer em tela cheia exclusiva; use tela cheia sem bordas (borderless). Nas configurações há um diagnóstico do F9 (registrado, última detecção, visível agora).
 - A medição de FPS pode exigir executar como administrador, dependendo das permissões ETW do PC.
-- Sem assinatura digital: SmartScreen avisa na primeira abertura.
+- Sem assinatura digital: SmartScreen avisa na primeira abertura do instalador e do app (Mais informações → Executar assim mesmo). O instalador é gerado a partir do Linux (electron-builder/NSIS) e também não foi testado em Windows real pelo desenvolvedor: instalar, abrir pelo atalho e atualizar/reabrir são os testes que só o PC do Erik prova.
 
 ## Próximos passos sugeridos
 
@@ -90,10 +97,10 @@ Recomendações para o overlay aparecer e medir bem:
 ```powershell
 npm install
 npm test          # testes dos parsers (Steam VDF/ACF, Epic manifest, PresentMon CSV)
-npm run dist:win  # instalador NSIS em release\ (sem publicar)
+npm run dist:win  # pasta portátil + Lume-Launcher-Setup.exe (instalador NSIS)
 ```
 
-`npm run dist:win` antes gera o ícone (`scripts/prepare-icon.js`, a partir de `build/icon.ico.b64`) e garante o PresentMon (`scripts/prepare-presentmon.js`, baixa o binário oficial 2.6.1 da Intel e confere o SHA-256 `809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a`). O script antigo `npm run package:win` (pasta portátil em `dist\`) continua disponível.
+`npm run dist:win` gera a pasta portátil (`npm run package:win`, com o PresentMon de `vendor/presentmon`, garantido por `scripts/prepare-presentmon.js` com SHA-256 conferido), o ícone (`scripts/prepare-icon.js`, a partir de `build/icon.ico.b64`) e compila o instalador `Lume-Launcher-Setup.exe` a partir de `build/installer.nsi` via `scripts/build-installer.js` (makensis; o NSIS do electron-builder exige wine fora do Windows só para gerar o desinstalador, por isso o script próprio — a configuração do electron-builder continua no `package.json` como alternativa para build no Windows).
 
 ### Publicar uma versão nova (fluxo de atualização)
 
