@@ -1,8 +1,8 @@
 {
-  "version": "0.4.2",
-  "notes": "Steam só com login (sem chave), biblioteca da conta com jogos para instalar, overlay F9 revisado, animação suave sem salto, varredura sem falsos positivos, conquistas e horas corrigidos.",
+  "version": "0.4.3",
+  "notes": "Agora é aplicativo instalado (instalador próprio, atalhos e desinstalador) e o Atualizar e reiniciar foi corrigido: o launcher só fecha depois que o aplicador confirma que começou, relança em todos os casos e mostra o resultado nas configurações.",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "cfd2efa00d6847ef6c47b0d94170ec681a882b809867bec36e9c3709ae679a79",
+  "sha256": "6ffe99e27354649cf41e41a5581a1fd0a3d17ed0502bad87ad8f5c3916c6e134",
   "encoding": "gzip",
   "minVersion": "0.4.1"
 }
