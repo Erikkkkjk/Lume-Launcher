@@ -1,8 +1,8 @@
 {
-  "version": "0.4.1",
-  "notes": "Correção do atualizador (erro Invalid package) + contas Steam e Epic, conquistas estilo Hydra, varredura de jogos instalados, animações com brilho, overlay F9 e horas corrigidos.",
+  "version": "0.4.2",
+  "notes": "Steam só com login (sem chave), biblioteca da conta com jogos para instalar, overlay F9 revisado, animação suave sem salto, varredura sem falsos positivos, conquistas e horas corrigidos.",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "b5e234b1fcf7eb94e6c1c71c4b8a42018b088a6cf8c99485048bedde4abfc9d0",
+  "sha256": "cfd2efa00d6847ef6c47b0d94170ec681a882b809867bec36e9c3709ae679a79",
   "encoding": "gzip",
   "minVersion": "0.4.1"
 }
