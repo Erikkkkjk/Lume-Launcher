@@ -1,6 +1,6 @@
 {
-  "version": "0.3.0",
-  "notes": "Atualização automática própria e leve, sem depender de instalador.",
+  "version": "0.3.1",
+  "notes": "Visual estilo PS5: home de Recentes com banner nítido, Biblioteca em grade, detecção Epic corrigida e nomes/capas da Steam arrumados.",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "0476a2b93dcf623dcc7c8830c8f9ed615b089c3a7f58b9b861705ea8c830a9e3"
+  "sha256": "eb1ef66692c1272ed40577d9a6eddd961dbae481be3a3bb02d06e33268467406"
 }
