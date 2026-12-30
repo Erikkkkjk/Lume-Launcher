@@ -62,11 +62,41 @@ function packageMirrorUrls(asarUrl) {
   return mirrors;
 }
 
+// Nome do payload baixado em userData/updates. NUNCA pode terminar em
+// .asar: o Electron intercepta operações de fs em caminhos .asar como
+// se fossem o pacote do app, e gravar/ler um arquivo solto com essa
+// extensão lança "Invalid package <caminho>" (bug real da v0.3.2).
+// O conteúdo é o asar novo, mas com extensão neutra; só o script
+// externo de aplicação copia para resources\app.asar, já com o app
+// fechado.
+function payloadFileName(version) {
+  const safe = String(version == null ? '' : version).replace(/[^0-9A-Za-z.-]/g, '');
+  return `app-${safe || 'nova'}.bin`;
+}
+
+// Payloads antigos quebrados (formato pré-correção) para limpeza:
+// só arquivos app-*.asar dentro de userData/updates.
+function isStalePayloadFileName(name) {
+  return /^app-.+\.asar$/i.test(String(name || ''));
+}
+
+// Remove caminhos do usuário e URLs de um código de erro antes de ele
+// aparecer na tela (print não pode vazar C:\Users\<nome>\...).
+function sanitizeErrorCode(text) {
+  return String(text || '')
+    .replace(/[A-Za-z]:\\[^\s)'"]+/g, '<caminho>')
+    .replace(/\/(?:home|Users|tmp|var|etc)\/[^\s)'"]+/g, '<caminho>')
+    .replace(/https?:\/\/[^\s)'"]+/g, '<endereço>')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 90);
+}
+
 // Código curto e legível do erro, para aparecer nas configurações e o
 // usuário poder mandar print útil (ex.: "HTTP 404", "ETIMEDOUT", "hash").
 function describeUpdateError(err) {
   if (!err) return 'erro desconhecido';
-  if (err.updateCode) return String(err.updateCode);
+  if (err.updateCode) return sanitizeErrorCode(err.updateCode) || 'erro desconhecido';
   const cause = err.cause && typeof err.cause === 'object' ? err.cause : null;
   const code = err.code || (cause && cause.code);
   if (code) return String(code);
@@ -75,11 +105,13 @@ function describeUpdateError(err) {
   const message = String(err.message || err);
   const http = message.match(/HTTP\s+(\d{3})/i);
   if (http) return `HTTP ${http[1]}`;
+  if (/invalid package/i.test(message)) return 'pacote inválido';
   if (/manifesto/i.test(message)) return 'manifesto inválido';
   if (/JSON|Unexpected token/i.test(message)) return 'resposta inválida';
   if (/fetch failed/i.test(message)) return 'rede (fetch failed)';
-  // Último recurso: primeira frase curta da mensagem, sem textão.
-  const short = message.split('\n')[0].trim().slice(0, 60);
+  // Último recurso: primeira frase curta da mensagem, sem textão e sem
+  // caminho do usuário.
+  const short = sanitizeErrorCode(message.split('\n')[0]).slice(0, 60);
   return short || 'erro desconhecido';
 }
 
@@ -134,12 +166,16 @@ function validateManifest(raw) {
   if (minVersion !== null && !parseVersion(minVersion)) {
     throw new Error('manifesto com minVersion inválida');
   }
+  // encoding: 'gzip' = pacote é gzip do asar em base64 (v0.3.3+);
+  // ausente/'raw' = base64 do asar cru (formato antigo).
+  const encoding = raw.encoding === 'gzip' ? 'gzip' : 'raw';
   return {
     version,
     notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 500) : '',
     asarUrl,
     sha256,
     minVersion,
+    encoding,
   };
 }
 
@@ -162,6 +198,9 @@ module.exports = {
   mirrorUrls,
   manifestMirrorUrls,
   packageMirrorUrls,
+  payloadFileName,
+  isStalePayloadFileName,
+  sanitizeErrorCode,
   describeUpdateError,
   updateError,
   parseVersion,
