@@ -3,6 +3,7 @@ const assert = require('node:assert');
 const {
   compareVersions, sha256Hex, verifySha256, validateManifest, evaluateManifest,
   manifestMirrorUrls, packageMirrorUrls, describeUpdateError, updateError,
+  payloadFileName, isStalePayloadFileName, sanitizeErrorCode,
 } = require('../src/lib/updater');
 
 test('compareVersions: maior, menor, igual e prefixo v', () => {
@@ -86,4 +87,32 @@ test('describeUpdateError: código curto para o print do usuário', () => {
   assert.equal(describeUpdateError(netErr), 'ETIMEDOUT');
   assert.equal(describeUpdateError(new TypeError('fetch failed')), 'rede (fetch failed)');
   assert.equal(describeUpdateError(new Error('manifesto sem versão válida')), 'manifesto inválido');
+});
+
+test('payloadFileName: nunca termina em .asar (bug Invalid package)', () => {
+  // O Electron intercepta fs em caminhos .asar; o payload baixado em
+  // userData/updates precisa de extensão neutra.
+  for (const v of ['0.4.1', '1.0.0', 'v2.3.4', '', null, undefined, '0.4.1.asar']) {
+    const name = payloadFileName(v);
+    assert.ok(!/\.asar$/i.test(name), `${name} não pode terminar em .asar`);
+    assert.ok(name.endsWith('.bin'), `${name} deve terminar em .bin`);
+  }
+  assert.equal(payloadFileName('0.4.1'), 'app-0.4.1.bin');
+});
+
+test('isStalePayloadFileName: só payloads antigos app-*.asar', () => {
+  assert.equal(isStalePayloadFileName('app-0.3.3.asar'), true);
+  assert.equal(isStalePayloadFileName('app-0.4.0.ASAR'), true);
+  assert.equal(isStalePayloadFileName('app-0.4.1.bin'), false);
+  assert.equal(isStalePayloadFileName('apply-update.ps1'), false);
+  assert.equal(isStalePayloadFileName('lume-launcher-data.json'), false);
+  assert.equal(isStalePayloadFileName(''), false);
+});
+
+test('describeUpdateError: não vaza caminho do usuário', () => {
+  const err = new Error('Invalid package C:\\Users\\Erikz\\AppData\\Roaming\\Lume Launcher\\updates\\app-0.3.3.asar');
+  assert.equal(describeUpdateError(err), 'pacote inválido');
+  const coded = updateError('falha em C:\\Users\\Erikz\\AppData\\Roaming\\Lume Launcher\\x.bin');
+  assert.ok(!describeUpdateError(coded).includes('Erikz'));
+  assert.ok(!sanitizeErrorCode('/home/erik/updates/app.bin quebrou').includes('/home/erik'));
 });
