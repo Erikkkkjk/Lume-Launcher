@@ -1,6 +1,6 @@
 # Lume Launcher — launcher global de jogos para Windows
 
-Launcher do Erik (v0.4.1, com **atualização automática** própria): visual estilo PS5 — home de Recentes com fileira de ícones que expandem e banner do jogo em tela cheia nítido, Biblioteca em grade de capas —, Steam + Epic + jogos de fora das lojas, afazeres por jogo, registro de sessões/tempo, overlay de FPS no **F9** e resumo de FPS da última sessão com dicas de desempenho.
+Launcher do Erik (v0.4.2, com **atualização automática** própria): visual estilo PS5 — home de Recentes com fileira de ícones que expandem e banner do jogo em tela cheia nítido, Biblioteca em grade de capas —, Steam + Epic + jogos de fora das lojas, afazeres por jogo, registro de sessões/tempo, overlay de FPS no **F9** e resumo de FPS da última sessão com dicas de desempenho.
 
 Tudo fica **só no seu PC**: sem telemetria e sem notificações. As contas Steam/Epic são opcionais (login sempre na página oficial de cada loja — o app **nunca pede sua senha**); tokens e dados (favoritos, afazeres, sessões, configurações) ficam só na pasta de dados do app (`%APPDATA%\lume-game-launcher\`), com o token da Epic criptografado pelo Windows (safeStorage) quando disponível. Nada disso vai para o repositório nem para o pacote.
 
@@ -28,9 +28,9 @@ O atualizador é próprio e leve — **não depende de instalador nem de GitHub 
 ### Detecção de jogos
 - **Steam:** lê o caminho no registro (`HKCU\Software\Valve\Steam`), o `steamapps\libraryfolders.vdf` (todas as bibliotecas/discos) e cada `appmanifest_*.acf`. Capas e arte de fundo vêm da CDN pública da Steam pelo appid (`library_600x900`, `header`, `library_hero`) — precisa de internet na primeira exibição; depois o cache do app ajuda.
 - **Epic:** lê os manifests `.item` nas pastas derivadas do ambiente (`%ProgramData%`) e do registro do Epic Games Launcher, incluindo subpastas e jogos em outros drives; manifesto sem `DisplayName` usa o `AppName`, e jogo instalado com a flag de incompleto ligada não é mais descartado. A Epic não expõe capa local de forma padronizada, então esses jogos mostram um placeholder bonito com o nome (melhoria futura: buscar arte online).
-- **Conta Steam (opcional):** em ⚙ Configurações → Contas → **Conectar Steam** abre o login oficial da Steam (OpenID) e sincroniza a biblioteca da conta (possuídos, horas totais, capas), incluindo jogos não instalados com botão **Instalar** (`steam://install/<appid>`). A sincronização usa sua chave gratuita da Steam Web API (link nas configurações para criar); sem chave, só os instalados locais aparecem. Também detecta a conta já logada no Steam do PC (`loginusers.vdf`).
+- **Conta Steam (opcional):** em ⚙ Configurações → Contas → **Conectar Steam** abre a página oficial de login da Steam — é só logar, **sem chave de API e sem nenhum campo técnico**. A sessão fica guardada só no seu PC (partição própria do app) e sincroniza a biblioteca da conta (possuídos, horas, capas, resumo de conquistas), incluindo jogos não instalados com botão **Instalar** (`steam://install/<appid>`). Se a sessão expirar, o app avisa e pede para conectar de novo, sem apagar a biblioteca já sincronizada. Desconectar limpa a sessão guardada.
 - **Conta Epic (opcional):** **Conectar Epic** abre o login oficial da Epic e sincroniza a biblioteca da conta com capas; não instalados instalam pelo launcher da Epic. É uma integração **não oficial** (mesmo fluxo de launchers abertos como Heroic/Legendary): se a Epic mudar o sistema, pode quebrar até ajustarmos.
-- **Varredura do PC:** além das lojas, o launcher procura jogos instalados nas entradas de desinstalação do Windows e nas pastas comuns de jogos, ignorando desinstaladores/redistribuíveis/ajudantes, sem duplicar o que já veio da Steam/Epic. Banner/ícone são buscados automaticamente pelo nome na loja Steam; dá para trocar a capa manualmente (a escolha é lembrada) e remover um jogo da biblioteca sem desinstalar (a remoção é lembrada e a varredura não o traz de volta). O botão **+ Jogo** continua como alternativa manual.
+- **Varredura do PC:** além das lojas, o launcher procura jogos instalados nas pastas comuns de jogos (`C:\Games`, `D:\Jogos` etc. em vários discos) e, com critério bem apertado, nas entradas de desinstalação do Windows — programa comum/utilitário não vira "jogo": fora das pastas de jogos, só entra com sinais fortes e confirmação pelo nome na loja Steam. Sem duplicar o que já veio da Steam/Epic. Banner/ícone são buscados automaticamente pelo nome na loja Steam; dá para trocar a capa manualmente (a escolha é lembrada) e remover um jogo da biblioteca sem desinstalar (a remoção é lembrada e a varredura não o traz de volta). O botão **+ Jogo** continua como alternativa manual.
 - Abrir: Steam usa `steam://rungameid/<appid>`, Epic usa a URI do Epic Games Launcher, manual abre o executável direto. O launcher minimiza ao abrir o jogo.
 
 ### Navegação
@@ -54,7 +54,7 @@ Recomendações para o overlay aparecer e medir bem:
 - Jogue pelo menos alguns minutos: amostras com menos de 30 quadros não viram resumo.
 
 ### Conquistas
-- **Steam:** com a conta conectada e a chave gratuita da Steam Web API (perfil de jogos público), conquistas e progresso vêm da Steam. A chave fica só no seu PC. **Nunca informe sua senha** — o app não pede e não precisa.
+- **Steam:** com a conta conectada (só logar na página oficial), conquistas e progresso vêm da sua conta Steam, sem chave nenhuma. **Nunca informe sua senha no launcher** — o login é sempre na página oficial da Steam.
 - **Fora das lojas (estilo Hydra):** o launcher lê, **somente leitura**, os arquivos locais que emuladores comuns escrevem (Goldberg/GSE, CODEX, RUNE, EMPRESS, OnlineFix, SmartSteamEmu e similares) nas pastas conhecidas do Windows e casa pelo appid do jogo para mostrar nome, descrição e ícone. Desbloqueio novo durante a sessão vira um aviso dentro do launcher. Se o emulador do jogo não grava arquivo nenhum, nada aparece — nenhum dado é inventado.
 - **Epic:** a API de conquistas da Epic exige dados por jogo que o cliente do launcher não tem de forma confiável; quando ela não responde, o app orienta usar o overlay da Epic (Shift+F3) em vez de inventar progresso.
 
@@ -67,13 +67,13 @@ Recomendações para o overlay aparecer e medir bem:
 - O preço é o tamanho: a pasta tem ~286 MB (runtime do Chromium). Para um launcher pessoal, é aceitável nesta v1; migrar para Tauri depois é um caminho de otimização.
 - O executável não é assinado (sem certificado pago), por isso o SmartScreen avisa. O pacote é gerado a partir do Linux com o @electron/packager; como a integração daqui só envia arquivos de texto ao repositório, a atualização viaja como `app.asar` em base64 (texto), e o ZIP completo é entregue direto ao Erik quando necessário.
 
-## Limitações conhecidas (v0.4.1)
+## Limitações conhecidas (v0.4.2)
 
 - Não foi testado em um Windows real pelo desenvolvedor (ambiente de build é Linux): detecção, F9 global, PresentMon e abertura via URIs precisam da sua validação no PC. Relate o que acontecer que ajustamos.
 - A integração com a conta Epic é não oficial e pode quebrar se a Epic mudar o sistema de login/biblioteca.
-- Conquistas da Epic podem não sincronizar (limitação da API dela); as da Steam exigem chave + perfil de jogos público; as de fora das lojas dependem de o emulador gravar os arquivos locais.
-- A varredura pode não achar um jogo pequeno fora das pastas comuns sem internet na primeira vez (a confirmação pelo nome usa a loja Steam), e pode esconder uma edição homônima ao deduplicar pelo nome.
-- O overlay pode não aparecer em tela cheia exclusiva; use borderless.
+- Conquistas da Epic podem não sincronizar (limitação da API dela); as da Steam dependem da sessão da conta continuar válida (se expirar, é só conectar de novo); as de fora das lojas dependem de o emulador gravar os arquivos locais.
+- A varredura é propositalmente conservadora fora das pastas de jogos (para não poluir a biblioteca com utilitários): um jogo exótico fora dessas pastas e sem correspondência na loja Steam pode não entrar sozinho — use o botão **+ Jogo**. Ela também pode esconder uma edição homônima ao deduplicar pelo nome.
+- O overlay pode não aparecer em tela cheia exclusiva; use tela cheia sem bordas (borderless). Nas configurações há um diagnóstico do F9 (registrado, última detecção, visível agora).
 - A medição de FPS pode exigir executar como administrador, dependendo das permissões ETW do PC.
 - Sem assinatura digital: SmartScreen avisa na primeira abertura.
 
