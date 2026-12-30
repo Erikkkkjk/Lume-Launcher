@@ -1,12 +1,14 @@
 // Varredura de jogos instalados fora das lojas: heurísticas puras sobre
-// entradas de desinstalação do registro e listagens de pastas.
+// listagens de pastas de jogos conhecidas.
 //
-// Filosofia anti-falso-positivo (feedback do Erik: "jogo que nem é jogo"):
-// entrada de registro sozinha NÃO vira jogo. Só entra com sinal forte —
-// pasta de jogos (Games/Jogos/...) = confiança alta; ou tamanho grande +
-// exe do DisplayIcon dentro da pasta casando com o nome = média (e mesmo
-// assim o main ainda exige match na Steam no modo strict). Jogo de verdade
-// em C:\Games\X entra mesmo sem DisplayIcon/tamanho no registro.
+// Filosofia anti-falso-positivo (feedback do Erik: "continua aparecendo
+// jogos aleatorios"): o registro de desinstalação NÃO é mais fonte de
+// jogos. Só entram na varredura subpastas das pastas de jogos conhecidas
+// (\Games, \Jogos, \Game nos discos e %USERPROFILE%\Games|Jogos) com
+// exe válido. Steam/Epic locais, contas sincronizadas e adição manual
+// são outras fontes, fora daqui. A remoção lembrada (blacklist) continua
+// valendo e um rescan SUBSTITUI os resultados antigos (replaceScanGames):
+// falso positivo de uma versão anterior some no próximo rescan.
 const path = require('path');
 
 function normalizeName(name) {
@@ -86,9 +88,6 @@ const NOT_GAME = new RegExp([
   'ppsspp', 'duckstation', 'citra', 'melon ?ds', 'xenia', 'vita3k',
   'shadps4', 'pcsx\\b', 'emulator',
 ].join('|'), 'i');
-// Publisher de utilitário (só p/ confiança média; publisher de jogo como
-// Valve/Epic/Ubisoft NÃO entra aqui).
-const UTILITY_PUBLISHER = /(adobe|google|mozilla|microsoft|apple|bytedance|capcut|canva|figma|notion|obs project|streamlabs|voicemod|logitech|razer|corsair|nvidia|intel|realtek|dell|lenovo|kaspersky|avast|norton|mcafee|bitdefender|malwarebytes|nordvpn|expressvpn|surfshark|videolan|jetbrains|docker|oracle|cisco|citrix|vmware|teamviewer|anydesk|dropbox|zoom|slack|telegram|spotify)/i;
 // Exe que nunca é o jogo (nem casando com o nome).
 const HARD_BAD_EXE = /(unins|uninstall|setup|install|crash|crashpad|report|updater|update|redist|vcredist|dxsetup|directx|dotnet|prereq|bootstrap|diagnostic|cef|webhelper|webview|easyanticheat|battleye|anticheat|anti-cheat|vanguard|presentmon)/i;
 // Exe ajudante: fora, exceto se for exatamente o nome do jogo (jogo chamado
@@ -130,7 +129,6 @@ function parseRegUninstall(text) {
 function cleanDisplayName(name) {
   return String(name || '').replace(/\s+v?\d+(\.\d+){1,3}\s*$/i, '').replace(/\s+/g, ' ').trim();
 }
-const GB = 1024 * 1024 * 1024;
 // Exe casa com o nome do jogo: igual/contido, ou iniciais (bg3.exe =
 // Baldur's Gate 3, rdr2.exe = Red Dead Redemption 2, com sufixo tipo dx11).
 function exeNameMatch(base, gameName) {
@@ -141,50 +139,47 @@ function exeNameMatch(base, gameName) {
     .filter(w => w.length > 1 || /^\d+$/.test(w)).map(w => w[0]).join('');
   return initials.length >= 3 && (base === initials || base.startsWith(initials));
 }
-function exeMatchesName(exePath, gameName) {
-  const base = normalizeName(path.win32.basename(String(exePath || ''), '.exe')).replace(/ /g, '');
-  return exeNameMatch(base, gameName);
+// REMOVIDO como fonte (v0.4.3, feedback do Erik): candidatos do registro
+// de desinstalação traziam "jogos aleatórios" mesmo com heurísticas de
+// confiança. A função fica só para compatibilidade de assinatura com o
+// main (que pode parar de consultar o registro e apagar o loop de
+// regQueryAll): retorna SEMPRE vazio, qualquer que seja a entrada.
+// parseRegUninstall idem: mantido exportado, sem uso na varredura.
+function registryCandidates(_entries) {
+  return [];
 }
-// Candidatas do registro: só com sinais adicionais (ver cabeçalho). Devolve
-// {name, installLocation, executable, sizeBytes, publisher, signals,
-// confidence}. executable só vem preenchido se o DisplayIcon for um exe
-// plausível DENTRO da pasta (senão o main escolhe com pickExe).
-function registryCandidates(entries) {
-  const out = [];
-  for (const e of entries || []) {
-    const name = cleanDisplayName(e.displayName);
-    if (!name || e.systemComponent || e.parentKeyName || NOT_GAME.test(name)) continue;
-    const sizeBytes = e.estimatedSizeKB ? e.estimatedSizeKB * 1024 : null;
-    if (sizeBytes != null && sizeBytes < 50 * 1024 * 1024) continue; // <50MB conhecido: não é jogo
-    const iconExe = /\.exe$/i.test(e.displayIcon || '')
-      && !isBadExe(path.win32.basename(e.displayIcon)) ? e.displayIcon : '';
-    const installLocation = String(e.installLocation || (iconExe ? path.win32.dirname(iconExe) : ''))
-      .replace(/\\+$/, '');
-    if (!installLocation || !/^[a-z]:\\/i.test(installLocation + '\\')) continue;
-    if (/^[a-z]:$/i.test(installLocation)) continue; // raiz do disco
-    if (/\\(windows|common files|programdata)(\\|$)/i.test(installLocation)) continue;
-    if (NOT_GAME.test(path.win32.basename(installLocation))) continue;
-    const exeInside = iconExe
-      && iconExe.toLowerCase().startsWith(installLocation.toLowerCase() + '\\');
-    const signals = [];
-    let confidence = '';
-    if (isGameDirPath(installLocation)) {
-      confidence = 'high'; signals.push('games-folder');
-    } else if (sizeBytes != null && sizeBytes >= GB && exeInside
-      && exeMatchesName(iconExe, name)
-      && !UTILITY_PUBLISHER.test(e.publisher || '')) {
-      confidence = 'medium';
-      signals.push('size>=1gb', 'icon-exe-inside', 'exe-name-match');
-    }
-    if (!confidence) continue; // sem sinal: registro sozinho não vira jogo
-    if (sizeBytes != null && sizeBytes >= GB && !signals.includes('size>=1gb')) signals.push('size>=1gb');
-    if (exeInside && exeMatchesName(iconExe, name) && !signals.includes('exe-name-match')) {
-      signals.push('icon-exe-inside', 'exe-name-match');
-    }
-    out.push({ name, installLocation, executable: exeInside ? iconExe : '',
-      sizeBytes, publisher: e.publisher || '', signals, confidence });
+// Pastas de jogos conhecidas: únicas raízes da varredura fora das lojas.
+function knownGameFolderRoots(env = {}, drives = ['C', 'D', 'E', 'F']) {
+  const roots = [];
+  for (const d of drives || []) {
+    for (const name of ['Games', 'Jogos', 'Game']) roots.push(`${d}:\\${name}`);
   }
-  return out;
+  const profile = env.USERPROFILE || env.UserProfile || '';
+  if (profile) {
+    roots.push(path.win32.join(profile, 'Games'), path.win32.join(profile, 'Jogos'));
+  }
+  return [...new Set(roots)];
+}
+function isKnownGameFolderRoot(root) {
+  return /(^|\\)(games|jogos|game)$/i.test(String(root || '').replace(/\\+$/, ''));
+}
+function isUnderKnownGameFolder(installLocation, roots = knownGameFolderRoots(process.env)) {
+  const loc = String(installLocation || '').replace(/\/+$/, '').toLowerCase();
+  if (!loc) return false;
+  return (roots || []).some(r => {
+    const root = String(r || '').replace(/\\+$/, '').toLowerCase();
+    return root && loc.startsWith(root + '\\') && loc.length > root.length + 1;
+  });
+}
+// Candidata de uma subpasta de pasta de jogos conhecida (ou null).
+// O main ainda resolve o exe com pickExe; sem exe válido, não entra.
+function gameFolderCandidate(root, folderName, removed = []) {
+  const name = cleanDisplayName(folderName);
+  if (!name || !isKnownGameFolderRoot(root) || isBadFolder(folderName)) return null;
+  const cand = { name, installLocation: path.win32.join(root, folderName),
+    executable: '', sizeBytes: null, source: 'scan', category: 'direct',
+    signals: ['games-folder'], confidence: 'high' };
+  return isRemoved(cand, removed) ? null : cand;
 }
 // Escolhe o exe principal numa listagem [{name,size}] da pasta do jogo.
 // Exe pequeno (<512KB) que não casa com o nome é descartado (ajudante);
@@ -212,6 +207,14 @@ function isBadFolder(name) {
     || /^(common files|windowsapps|modifiablewindowsapps|program files( \(x86\))?|programdata|appdata|local|roaming|system32|syswow64|temp|tmp|cache|logs?|crashpad|crash reports|shadercache|gpucache|code cache|service worker|blob_storage|saved games|documents|downloads|desktop|pictures|music|videos|\$recycle\.bin|system volume information|recovery|perflogs|bin|lib|data|assets|content|engine|plugins|redist|_commonredist|support|extras)$/i.test(n);
 }
 // Match na busca da loja Steam (storesearch): só com confiança razoável.
+// Além do nome normalizado, aceita sigla pelas iniciais ("ZZZ" =
+// Zenless Zone Zero, "cs2" = Counter-Strike 2). Devolve também as artes
+// que a busca já traz (tiny_image/header_image): em jogo pós-migração da
+// CDN (ex.: ZZZ, appid 4162040) a arte vive num caminho com hash que só
+// aparece nessas URLs — o appid sozinho não monta a capa.
+function nameInitials(normalized) {
+  return normalized.split(' ').filter(Boolean).map(w => (/^\d+$/.test(w) ? w : w[0])).join('');
+}
 function pickSteamSearchMatch(name, items) {
   const target = normalizeName(name);
   if (!target) return null;
@@ -222,13 +225,21 @@ function pickSteamSearchMatch(name, items) {
     if (!cand) continue;
     let score = 0;
     if (cand === target) score = 1;
-    else if (cand.startsWith(target) || target.startsWith(cand)) score = 0.9;
+    else if (nameInitials(cand) === target.replace(/ /g, '')
+      || nameInitials(target) === cand.replace(/ /g, '')) {
+      // Sigla só vale com 3+ caracteres ("zzz"); "go" casaria com qualquer um.
+      if (target.replace(/ /g, '').length >= 3) score = 0.95;
+    } else if (cand.startsWith(target) || target.startsWith(cand)) score = 0.9;
     else {
       const a = new Set(target.split(' ')), b = new Set(cand.split(' '));
       const hit = [...a].filter(w => b.has(w)).length;
       score = hit / Math.max(a.size, b.size);
     }
-    if (!best || score > best.score) best = { appid: String(item.id), name: item.name, score };
+    if (!best || score > best.score) {
+      best = { appid: String(item.id), name: item.name, score,
+        tinyImage: item.tiny_image || item.tinyImage || '',
+        headerImage: item.header_image || item.headerImage || '' };
+    }
   }
   return best && best.score >= 0.85 ? best : null;
 }
@@ -257,8 +268,49 @@ function dedupeGames(lists, removed = []) {
   }
   return out;
 }
+// Rescan substitui, nunca acumula: o resultado é só `next` filtrado
+// (pasta de jogos conhecida, fora da blacklist, sem exe ajudante),
+// ignorando `previous` — aleatório antigo que não está em `next` some.
+// De `previous` só se herda arte/appid do MESMO jogo (mesmo id ou exe),
+// para não buscar capa de novo à toa.
+function replaceScanGames(previous, next, opts = {}) {
+  const removed = opts.removed || [];
+  const roots = opts.roots || knownGameFolderRoots(opts.env || process.env);
+  const prevByKey = new Map();
+  for (const g of previous || []) {
+    if (!g) continue;
+    if (g.id) prevByKey.set(g.id, g);
+    if (g.executable) prevByKey.set(`e:${g.executable.toLowerCase()}`, g);
+  }
+  const seen = new Set(), out = [];
+  for (const g of next || []) {
+    if (!g || !g.name || isRemoved(g, removed)) continue;
+    if (!isUnderKnownGameFolder(g.installLocation, roots)) continue;
+    if (isBadFolder(path.win32.basename(String(g.installLocation).replace(/\\+$/, '')))) continue;
+    if (g.executable && isBadExe(path.win32.basename(g.executable))) continue;
+    const key = (g.executable || g.installLocation || g.id || g.name).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const prev = prevByKey.get(g.id)
+      || (g.executable ? prevByKey.get(`e:${g.executable.toLowerCase()}`) : null);
+    const merged = { ...g };
+    if (prev) {
+      if (!merged.appid && prev.appid) merged.appid = prev.appid;
+      for (const f of ['cover', 'header', 'hero', 'capsule', 'logo',
+        'coverCandidates', 'heroCandidates', 'headerCandidates']) {
+        if ((!merged[f] || (Array.isArray(merged[f]) && !merged[f].length)) && prev[f]) {
+          merged[f] = prev[f];
+        }
+      }
+    }
+    out.push(merged);
+  }
+  return out;
+}
 module.exports = {
   normalizeName, NOT_GAME, isBadExe, parseRegUninstall, cleanDisplayName,
   isGameDirPath, registryCandidates, pickExe, isBadFolder, pickSteamSearchMatch,
+  knownGameFolderRoots, isKnownGameFolderRoot, isUnderKnownGameFolder,
+  gameFolderCandidate, replaceScanGames,
   removedKey, isRemoved, dedupeGames,
 };
