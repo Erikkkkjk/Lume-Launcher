@@ -2,15 +2,90 @@ const fs = require('fs');
 const path = require('path');
 const { parseKeyValues } = require('./keyvalues');
 
-function steamCoverUrls(appid) {
-  const base = `https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}`;
+// ---------- Arte da Steam: cadeia ordenada de candidatas ----------
+// Jogo recente (ex.: Zenless Zone Zero, appid 4162040) não tem arte no
+// caminho legado cdn.../steam/apps/<appid>/... — a CDN migrou para
+// shared.../store_item_assets/steam/apps/<appid>/<hash>/..., e o <hash>
+// só aparece em URL que a loja devolve (tiny_image do storesearch,
+// header_image do appdetails). Por isso a cadeia tenta, para cada
+// arquivo, nesta ordem: (1) irmão da URL com hash conhecida, (2) caminho
+// novo sem hash, (3) caminho legado. Quem exibe percorre a lista no erro
+// de imagem e só cai no placeholder com nome se TODAS falharem — nunca
+// imagem quebrada. Se nem o appid tiver arte, o main busca pelo nome no
+// storesearch (pickSteamSearchMatch em scan.js) e guarda appid +
+// tinyImage no artCache (artCacheEntry/steamArtFromCache abaixo).
+const STEAM_COVER_FILES = ['library_600x900_2x.jpg', 'library_600x900.jpg',
+  'capsule_616x353.jpg', 'capsule_231x87.jpg', 'header.jpg',
+  'library_hero.jpg', 'logo.png', 'icon.jpg'];
+const STEAM_HERO_FILES = ['library_hero.jpg', 'capsule_616x353.jpg',
+  'header.jpg', 'capsule_231x87.jpg', 'library_600x900_2x.jpg',
+  'library_600x900.jpg', 'logo.png', 'icon.jpg'];
+const STEAM_WIDE_FILES = ['capsule_616x353.jpg', 'header.jpg',
+  'capsule_231x87.jpg', 'library_hero.jpg', 'logo.png', 'icon.jpg'];
+// URL irmã: troca o arquivo final mantendo a pasta (com hash, se houver).
+function steamAssetSiblingUrl(url, filename) {
+  const m = String(url || '').match(/^(https:\/\/[^?#]+\/)[^/?#]+(?:[?#].*)?$/i);
+  return m ? m[1] + filename : '';
+}
+function steamAssetUrls(appid, filename, opts = {}) {
+  const urls = [];
+  const add = u => { if (u && !urls.includes(u)) urls.push(u); };
+  // URL exata devolvida pela loja entra na frente do seu arquivo.
+  for (const known of [opts.tinyImage, opts.headerImage]) {
+    if (known && known.split(/[?#]/)[0].endsWith('/' + filename)) add(known);
+  }
+  for (const known of [opts.tinyImage, opts.headerImage]) {
+    add(steamAssetSiblingUrl(known, filename));
+  }
+  if (filename === 'icon.jpg' && opts.iconHash) {
+    add(`https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/${appid}/${opts.iconHash}.jpg`);
+  }
+  add(`https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/${appid}/${filename}`);
+  add(`https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}/${filename}`);
+  return urls;
+}
+function steamArtCandidates(appid, opts = {}) {
+  const id = String(appid || '').trim();
+  if (!/^\d+$/.test(id)) return { cover: [], hero: [], header: [], logo: [] };
+  const chain = files => [...new Set(files.flatMap(f => steamAssetUrls(id, f, opts)))];
+  return { cover: chain(STEAM_COVER_FILES), hero: chain(STEAM_HERO_FILES),
+    header: chain(STEAM_WIDE_FILES), logo: steamAssetUrls(id, 'logo.png', opts) };
+}
+// Campos de arte do jogo. cover/header/hero/capsule/logo mantêm as URLs
+// legadas de sempre (compatibilidade); as listas *Candidates são a
+// cadeia completa que main/renderer devem percorrer no fallback.
+function steamCoverUrls(appid, opts = {}) {
+  const id = String(appid || '').trim();
+  const base = `https://cdn.cloudflare.steamstatic.com/steam/apps/${id}`;
+  const c = steamArtCandidates(id, opts);
   return {
     cover: `${base}/library_600x900.jpg`,
     header: `${base}/header.jpg`,
     hero: `${base}/library_hero.jpg`,
     capsule: `${base}/capsule_616x353.jpg`,
     logo: `${base}/logo.png`,
+    coverCandidates: c.cover, heroCandidates: c.hero,
+    headerCandidates: c.header, logoCandidates: c.logo,
   };
+}
+// Entrada do artCache (store.artCache[normalizeName(nome)]) a partir do
+// match do storesearch: guarda o appid achado E a tiny_image com hash,
+// senão o próximo rescan perde justamente a URL que funcionava.
+function artCacheEntry(match, now = Date.now()) {
+  if (!match || !/^\d+$/.test(String(match.appid || ''))) return null;
+  return { appid: String(match.appid), name: match.name || '',
+    tinyImage: match.tinyImage || match.tiny_image || '',
+    headerImage: match.headerImage || match.header_image || '', at: now };
+}
+// Arte a partir do cache (ou do match recém-achado): {appid, ...campos}.
+function steamArtFromCache(entry) {
+  if (!entry || !/^\d+$/.test(String(entry.appid || ''))) return null;
+  return { appid: String(entry.appid),
+    ...steamCoverUrls(entry.appid, { tinyImage: entry.tinyImage || entry.tiny_image,
+      headerImage: entry.headerImage || entry.header_image }) };
+}
+function steamArtFromSearchMatch(match) {
+  return steamArtFromCache(artCacheEntry(match));
 }
 function parseLibraryFolders(text) {
   const root = parseKeyValues(text);
@@ -55,7 +130,7 @@ function parseAppManifest(text, libraryPath) {
   const installDirName = String(app.installdir || rawName || appid);
   const installLocation = libraryPath ? path.win32.join(libraryPath, 'steamapps', 'common', installDirName) : '';
   return {
-    id: `steam:${appid}`, source: 'steam', appid,
+    id: `steam:${appid}`, source: 'steam', appid, installed: true, accountPlaytimeMinutes: null,
     // Enquanto o nome real não vem da loja, usa a pasta de instalação
     // (quase sempre é o nome do jogo) em vez de "appid_XXXX".
     name: needsName ? (installDirName && !isUselessSteamName(installDirName, appid) ? installDirName : `Jogo Steam ${appid}`) : rawName,
@@ -120,8 +195,11 @@ function parseEpicManifest(jsonText) {
   }
   return {
     id: `epic:${appName || catalogItemId}`, source: 'epic', appid: appName || catalogItemId,
+    installed: true, accountPlaytimeMinutes: null,
+    namespace: String(m.CatalogNamespace || ''), catalogItemId,
     name, installLocation,
     executable: launchExecutable, launchUri, cover: '', header: '', hero: '', capsule: '', logo: '',
+    coverCandidates: [], heroCandidates: [], headerCandidates: [], logoCandidates: [],
     sizeBytes: Number(m.InstallSize || 0) || null,
     lastPlayedUnix: null,
   };
@@ -172,7 +250,8 @@ function scanEpic(env = process.env, registryValues = {}, fsImpl = fs) {
   return [...byId.values()];
 }
 module.exports = {
-  steamCoverUrls, parseLibraryFolders, parseAppManifest, scanSteamLibrary,
+  steamCoverUrls, steamArtCandidates, steamAssetUrls, steamAssetSiblingUrl,
+  artCacheEntry, steamArtFromCache, steamArtFromSearchMatch, parseLibraryFolders, parseAppManifest, scanSteamLibrary,
   parseEpicManifest, scanEpicManifests, scanEpic, epicManifestDirs,
   isSteamTool, isUselessSteamName, prettifyAppName,
 };
