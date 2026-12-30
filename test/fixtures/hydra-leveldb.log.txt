@@ -1,0 +1,3 @@
+lixo-binario !auth! {"accessToken":"NAO_VAZAR_TOKEN_DE_TESTE"} mais lixo
+!gameAchievements!steam:1145360 {"achievements":[{"name":"ACH_FIRST_BLOOD","displayName":"Primeiro Sangue","description":"Derrote o primeiro chefe","icon":"https://cdn.example/abc.jpg","icongray":"https://cdn.example/abc_gray.jpg"},{"name":"ACH_BOSS_SLAYER","displayName":"Caçador de Chefes","description":"Derrote 10 chefes","icon":"https://cdn.example/def.jpg","icongray":"https://cdn.example/def_gray.jpg"}],"unlockedAchievements":[{"name":"ACH_FIRST_BLOOD","unlockTime":1798000100}],"updatedAt":"2026-12-30T00:00:00.000Z","language":"pt-BR"}
+!games!steam:1145360 {"title":"Hades","executablePath":"C:\\Hydra\\Hades\\Hades.exe"}
