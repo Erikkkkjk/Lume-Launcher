@@ -1,0 +1,10 @@
+{
+  "DisplayName": "Rocket League",
+  "AppName": "Sugar",
+  "CatalogNamespace": "epic",
+  "CatalogItemId": "f00dbabe",
+  "InstallLocation": "E:\\Games\\rocketleague",
+  "LaunchExecutable": "Binaries\\Win64\\RocketLeague.exe",
+  "InstallSize": "24000000000",
+  "bIsIncomplete": true
+}
