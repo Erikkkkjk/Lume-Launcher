@@ -19,7 +19,6 @@
     <input id="search" type="search" placeholder="Buscar jogo…" aria-label="Buscar jogo">
     <button id="overlayBtn" title="Mostrar/ocultar overlay (F9)">Overlay F9</button>
     <button id="addBtn" title="Adicionar jogo de fora das lojas pelo executável">+ Jogo</button>
-    <button id="rescanBtn" title="Procurar jogos de novo">Atualizar</button>
     <button id="settingsBtn" aria-label="Configurações">⚙</button>
   </div>
 </header>
@@ -44,18 +43,24 @@
   <aside id="detail"></aside>
 </main>
 
-<!-- Biblioteca / Favoritos: grade de capas em tela cheia, sem painel. -->
+<!-- Biblioteca / Favoritos: grade de capas em tela cheia, sem painel e
+     sem barra inferior. Clique joga/instala; botão direito abre opções. -->
 <main id="gridView" hidden>
-  <p id="syncNotice" class="notice syncNotice" hidden>Sincronizando sua conta… os jogos dela aparecem aqui assim que chegarem.</p>
+  <div id="gridToolbar">
+    <span id="gridCount"></span>
+    <span id="syncNotice" class="notice syncNotice" hidden>Sincronizando sua conta… os jogos dela aparecem aqui assim que chegarem.</span>
+    <span class="spacer"></span>
+    <span class="muted small toolbarHint">Clique joga/instala · botão direito abre opções</span>
+    <button id="rescanBtn" class="primary" title="Procurar jogos instalados e sincronizar suas contas">↻ Atualizar</button>
+  </div>
   <div id="grid" role="listbox" aria-label="Biblioteca de jogos"></div>
-  <div id="gridBar" hidden></div>
 </main>
 
 <div id="empty" hidden>
   <h2>Nenhum jogo encontrado</h2>
-  <p>Confira se Steam/Epic estão instalados neste PC e clique em Atualizar, ou adicione um jogo de fora das lojas pelo executável. Você também pode conectar suas contas nas configurações ⚙.</p>
+  <p>Confira se Steam/Epic estão instalados neste PC e clique em Atualizar na Biblioteca, ou adicione um jogo de fora das lojas pelo executável. Você também pode conectar suas contas nas configurações ⚙.</p>
 </div>
-<footer>Setas navegam · Enter joga/instala · F favorito · F9 overlay de FPS · dados só neste PC</footer>
+<footer>Setas navegam · Enter joga/instala · F favorito · botão direito abre opções · F9 overlay de FPS · dados só neste PC</footer>
 
 <div id="settingsModal" class="modal" hidden>
   <div class="modalCard" role="dialog" aria-label="Configurações">
@@ -65,14 +70,6 @@
     <p class="muted small">Conecte para ver sua biblioteca inteira (inclusive jogos não instalados), horas da conta e conquistas. É só clicar em Conectar e fazer login na <strong>página oficial</strong> da Steam ou da Epic — <strong>nunca informe sua senha no launcher</strong> e nenhum campo técnico por aqui.</p>
     <div id="steamAccount" class="accountCard"></div>
     <div id="epicAccount" class="accountCard"></div>
-    <hr>
-    <h3 class="setTitle">Biblioteca e overlay</h3>
-    <div id="overlayHotkeyText" class="overlayDiag muted small">Atalho do overlay: F9</div>
-    <div class="modalActions">
-      <button id="rescanSettingsBtn">Reescanear biblioteca</button>
-      <button id="overlaySettingsBtn">Abrir/fechar overlay</button>
-      <span class="spacer"></span>
-    </div>
     <hr>
     <p><strong>Atualizações</strong><br>
       Versão atual: <span id="appVersion">…</span><br>
@@ -86,6 +83,35 @@
     </div>
   </div>
 </div>
+
+<!-- Confirmação no estilo do app (instalar / remover) -->
+<div id="confirmModal" class="modal" hidden>
+  <div class="modalCard confirmCard" role="alertdialog" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+    <div class="confirmBody">
+      <div id="confirmCover" aria-hidden="true"></div>
+      <div class="confirmTexts">
+        <h2 id="confirmTitle"></h2>
+        <p id="confirmText" class="muted"></p>
+      </div>
+    </div>
+    <div class="modalActions confirmActions">
+      <span class="spacer"></span>
+      <button id="confirmCancelBtn">Cancelar</button>
+      <button id="confirmOkBtn" class="primary"></button>
+    </div>
+  </div>
+</div>
+
+<!-- Afazeres e detalhes de um jogo (Biblioteca/Favoritos/Recentes) -->
+<div id="gameModal" class="modal" hidden>
+  <div class="modalCard gameCard" role="dialog" aria-label="Detalhes do jogo">
+    <div id="gameModalBody"></div>
+  </div>
+</div>
+
+<!-- Menu de contexto próprio (botão direito num jogo) -->
+<div id="ctxMenu" role="menu" hidden></div>
+
 <div id="achToast" hidden></div>
 <div id="toast" hidden></div>
 <script src="app.js"></script>
