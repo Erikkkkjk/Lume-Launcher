@@ -1,53 +1,169 @@
 const $ = id => document.getElementById(id);
 let state = { games: [], settings: {} };
-let filter = 'all';
+let tab = 'recent';        // recent | library | favorite
+let sourceFilter = 'all';  // all | steam | epic | manual (só fontes com jogo)
 let selectedId = null;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const sourceName = s => ({ steam: 'Steam', epic: 'Epic', manual: 'Manual' }[s] || s);
+const sourceName = s => (window.lumeLibrary?.sourceNames || {})[s] || s;
 function fmtHours(sec) {
   if (!sec) return '0 h';
   const h = sec / 3600;
   return h < 1 ? `${Math.round(sec / 60)} min` : `${h.toFixed(h < 10 ? 1 : 0).replace('.', ',')} h`;
 }
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.hidden = false; setTimeout(() => t.hidden = true, 4200); }
-function visibleGames() {
-  const q = $('search').value.trim().toLowerCase();
-  let list = state.games.filter(g => !q || g.name.toLowerCase().includes(q));
-  if (filter === 'favorite') list = list.filter(g => g.favorite);
-  else if (filter === 'recent') list = [...list].sort((a, b) =>
-    new Date(b.lastSession?.startedAt || (b.lastPlayedUnix ? b.lastPlayedUnix * 1000 : 0)) -
-    new Date(a.lastSession?.startedAt || (a.lastPlayedUnix ? a.lastPlayedUnix * 1000 : 0)));
-  else if (['steam', 'epic', 'manual'].includes(filter)) list = list.filter(g => g.source === filter);
-  return list;
+function currentList() {
+  return window.lumeLibrary.visibleGames(state.games,
+    { tab, source: sourceFilter, query: $('search').value });
 }
-function selected() { return state.games.find(g => g.id === selectedId) || visibleGames()[0] || null; }
-function coverHtml(g) {
-  if (g.cover) return `<img src="${esc(g.cover)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'placeholder',innerHTML:'<b>🎮</b><span>${esc(g.name).replace(/'/g, '')}</span>'}))">`;
-  return `<div class="placeholder"><b>🎮</b><span>${esc(g.name)}</span></div>`;
+function selected() {
+  const { games } = currentList();
+  return games.find(g => g.id === selectedId) || games[0] || null;
+}
+// Arte com cadeia de fallback: capa -> header -> capsule -> placeholder
+// com o nome. Nunca imagem quebrada.
+function artUrls(g, kind) {
+  const all = kind === 'tile'
+    ? [g.cover, g.capsule, g.header, g.hero]
+    : [g.cover, g.header, g.capsule, g.hero];
+  return [...new Set(all.filter(Boolean))];
+}
+function placeholderHtml(g) {
+  let hash = 0; for (const c of g.name) hash = (hash * 31 + c.charCodeAt(0)) % 360;
+  return `<div class="placeholder" style="background:radial-gradient(circle at 30% 18%,hsl(${hash} 85% 62% / .5),transparent),linear-gradient(160deg,hsl(${hash} 55% 30%),#0d1026)"><b>🎮</b><span>${esc(g.name)}</span></div>`;
+}
+function artHtml(g, kind) {
+  const urls = artUrls(g, kind);
+  if (!urls.length) return placeholderHtml(g);
+  return `<img src="${esc(urls[0])}" data-fallbacks="${esc(JSON.stringify(urls.slice(1)))}" data-name="${esc(g.name)}" alt="" loading="lazy">`;
+}
+// Listener global em captura: pega erro de imagem mesmo se ele disparar
+// antes de qualquer wiring (capa quebrada nunca fica em branco).
+document.addEventListener('error', e => {
+  const img = e.target;
+  if (!img || img.tagName !== 'IMG' || img.dataset.fallbacks === undefined) return;
+  let rest = [];
+  try { rest = JSON.parse(img.dataset.fallbacks || '[]'); } catch {}
+  if (rest.length) { img.dataset.fallbacks = JSON.stringify(rest.slice(1)); img.src = rest[0]; }
+  else {
+    const div = document.createElement('div');
+    div.innerHTML = placeholderHtml({ name: img.dataset.name || 'Jogo' });
+    img.replaceWith(div.firstElementChild);
+  }
+}, true);
+function wireArtFallbacks() { /* fallback é global; mantido por clareza */ }
+// Fundo hero nítido com fallback (hero -> capsule -> header -> capa).
+let bgToken = 0;
+function setBackground(g) {
+  const token = ++bgToken;
+  const urls = g ? [...new Set([g.hero, g.capsule, g.header, g.cover].filter(Boolean))] : [];
+  if (!urls.length) { $('bg').style.backgroundImage = ''; return; }
+  const tryNext = i => {
+    if (token !== bgToken || i >= urls.length) return;
+    const img = new Image();
+    img.onload = () => { if (token === bgToken) $('bg').style.backgroundImage = `url("${urls[i]}")`; };
+    img.onerror = () => tryNext(i + 1);
+    img.src = urls[i];
+  };
+  tryNext(0);
+}
+function renderFilters() {
+  const sources = window.lumeLibrary.availableSources(state.games);
+  if (sourceFilter !== 'all' && !sources.includes(sourceFilter)) sourceFilter = 'all';
+  // Filtro por loja só aparece se houver jogo daquela biblioteca — e só
+  // faz sentido com mais de uma fonte presente.
+  $('filters').innerHTML = sources.length > 1
+    ? [`<button data-source="all" class="${sourceFilter === 'all' ? 'active' : ''}">Todas</button>`,
+       ...sources.map(s => `<button data-source="${s}" class="${sourceFilter === s ? 'active' : ''}">${sourceName(s)}</button>`)].join('')
+    : '';
+  $('filters').querySelectorAll('button').forEach(b => b.onclick = () => {
+    sourceFilter = b.dataset.source; render();
+  });
 }
 function render() {
-  const list = visibleGames();
+  renderFilters();
+  document.querySelectorAll('#tabs button').forEach(b =>
+    b.classList.toggle('active', b.dataset.tab === tab));
+  const { games: list, recentFallback } = currentList();
   if (!list.some(g => g.id === selectedId)) selectedId = list[0]?.id || null;
   const sel = selected();
-  $('bg').style.backgroundImage = sel && (sel.hero || sel.header || sel.cover) ? `url("${sel.hero || sel.header || sel.cover}")` : '';
-  $('empty').hidden = list.length > 0;
+  setBackground(sel);
+  $('empty').hidden = state.games.length > 0;
+  const isHome = tab === 'recent';
+  $('homeView').hidden = !isHome;
+  $('gridView').hidden = isHome;
+  if (isHome) renderHome(list, sel, recentFallback);
+  else renderGrid(list, sel);
+}
+function renderHome(list, sel, recentFallback) {
+  $('recentNotice').hidden = !(recentFallback && list.length);
   $('row').innerHTML = list.map(g => `
-    <article class="card ${g.id === selectedId ? 'selected' : ''}" data-id="${esc(g.id)}" role="option" aria-selected="${g.id === selectedId}" title="${esc(g.name)}">
-      <div class="cover">${coverHtml(g)}${g.favorite ? '<span class="fav">★</span>' : ''}</div>
-      <div class="meta"><div class="name">${esc(g.name)}</div><div class="sub">${sourceName(g.source)} · ${fmtHours(g.playtimeSeconds)} pelo launcher</div></div>
-    </article>`).join('');
-  document.querySelectorAll('.card').forEach(card => {
-    card.addEventListener('mouseenter', () => select(card.dataset.id, false));
-    card.addEventListener('click', () => select(card.dataset.id, true));
-    card.addEventListener('dblclick', () => launch(card.dataset.id));
+    <article class="tile ${g.id === selectedId ? 'selected' : ''}" data-id="${esc(g.id)}"
+      role="option" aria-selected="${g.id === selectedId}" title="${esc(g.name)}">
+      ${artHtml(g, 'tile')}${g.favorite ? '<span class="fav">★</span>' : ''}
+    </article>`).join('')
+    || '<p class="notice">Nenhum jogo por aqui ainda.</p>';
+  wireArtFallbacks($('row'));
+  $('row').querySelectorAll('.tile').forEach(el => {
+    el.addEventListener('mouseenter', () => select(el.dataset.id, false));
+    el.addEventListener('click', () => select(el.dataset.id, true));
+    el.addEventListener('dblclick', () => launch(el.dataset.id));
   });
+  const hero = $('heroInfo');
+  if (!sel) { hero.innerHTML = ''; renderDetail(null); return; }
+  const running = state.activeGameId === sel.id;
+  hero.innerHTML = `
+    ${sel.logo ? `<img class="logoImg" src="${esc(sel.logo)}" alt="" onerror="this.remove()">` : ''}
+    <h2>${esc(sel.name)}</h2>
+    <p class="heroMeta">${sourceName(sel.source)}${sel.sizeBytes ? ` · ${(sel.sizeBytes / 1e9).toFixed(1).replace('.', ',')} GB` : ''}
+      · ${fmtHours(sel.playtimeSeconds)} pelo launcher${sel.lastFps?.hasData ? ` · última sessão ${sel.lastFps.avgFps} FPS` : ''}</p>
+    <div class="heroActions">
+      <button class="primary" id="heroPlayBtn">${running ? 'Sessão em andamento…' : '▶ Jogar'}</button>
+      <button id="heroFavBtn">${sel.favorite ? '★ Favorito' : '☆ Favoritar'}</button>
+    </div>`;
+  $('heroPlayBtn').onclick = () => launch(sel.id);
+  $('heroFavBtn').onclick = () => toggleFav(sel.id);
   renderDetail(sel);
+}
+function renderGrid(list, sel) {
+  $('grid').innerHTML = list.map(g => `
+    <article class="gcard ${g.id === selectedId ? 'selected' : ''}" data-id="${esc(g.id)}"
+      role="option" aria-selected="${g.id === selectedId}" title="${esc(g.name)}">
+      <div class="cover">${artHtml(g, 'cover')}${g.favorite ? '<span class="fav">★</span>' : ''}</div>
+      <div class="meta"><div class="name">${esc(g.name)}</div>
+      <div class="sub">${sourceName(g.source)} · ${fmtHours(g.playtimeSeconds)} pelo launcher</div></div>
+    </article>`).join('')
+    || `<p class="notice">${tab === 'favorite' ? 'Nenhum favorito ainda — aperte F num jogo para favoritar.' : 'Nenhum jogo encontrado com esse filtro.'}</p>`;
+  wireArtFallbacks($('grid'));
+  $('grid').querySelectorAll('.gcard').forEach(el => {
+    el.addEventListener('mouseenter', () => select(el.dataset.id, false));
+    el.addEventListener('click', () => select(el.dataset.id, true));
+    el.addEventListener('dblclick', () => launch(el.dataset.id));
+  });
+  const bar = $('gridBar');
+  if (!sel) { bar.hidden = true; bar.innerHTML = ''; return; }
+  const running = state.activeGameId === sel.id;
+  bar.hidden = false;
+  bar.innerHTML = `
+    <span class="gbName">${esc(sel.name)}</span>
+    <span class="muted">${sourceName(sel.source)} · ${fmtHours(sel.playtimeSeconds)} pelo launcher</span>
+    <button class="primary" id="gridPlayBtn">${running ? 'Sessão em andamento…' : '▶ Jogar'}</button>
+    <button id="gridFavBtn">${sel.favorite ? '★ Favorito' : '☆ Favoritar'}</button>
+    ${sel.source === 'manual' ? '<button id="gridRemoveBtn">Remover</button>' : ''}`;
+  $('gridPlayBtn').onclick = () => launch(sel.id);
+  $('gridFavBtn').onclick = () => toggleFav(sel.id);
+  const rm = $('gridRemoveBtn');
+  if (rm) rm.onclick = () => removeManual(sel.id);
+}
+async function toggleFav(id) { state = await window.launcher.toggleFavorite(id); render(); }
+async function removeManual(id) {
+  state = await window.launcher.removeManual(id); selectedId = null; render();
+  toast('Jogo removido do launcher.');
 }
 function select(id, scroll) {
   if (selectedId === id && !scroll) return;
   selectedId = id; render();
-  const el = document.querySelector(`.card[data-id="${CSS.escape(id)}"]`);
-  if (el) el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  const el = document.querySelector(`[data-id="${CSS.escape(id)}"]`);
+  if (el) el.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
 }
 function fpsHtml(g) {
   const f = g.lastFps;
@@ -64,7 +180,7 @@ function fpsHtml(g) {
 }
 function achievementsHtml(g) {
   const a = g.achievements;
-  if (g.source !== 'steam') return '<p class="muted">Conquistas automáticas nesta versão: só Steam. Para Epic/manual, use os afazeres abaixo para acompanhar objetivos.</p>';
+  if (g.source !== 'steam') return '<p class="muted">Conquistas automáticas nesta versão: só Steam. Para Epic/fora das lojas, use os afazeres para acompanhar objetivos.</p>';
   if (!a) return `<p class="muted">Configure SteamID64 + chave da Steam Web API nas configurações e toque em atualizar. Sem senha, nunca.</p>
     <button id="achBtn">Atualizar conquistas</button>`;
   const pct = a.total ? Math.round(a.unlocked / a.total * 100) : 0;
@@ -74,20 +190,16 @@ function achievementsHtml(g) {
       <div class="ach ${x.achieved ? '' : 'locked'}">${x.icon || x.iconGray ? `<img src="${esc(x.achieved ? x.icon : (x.iconGray || x.icon))}" alt="">` : ''}
       <div><b>${x.achieved ? '🏆' : '🔒'} ${esc(x.name)}</b><p>${esc(x.description)}</p></div></div>`).join('')}</div>`;
 }
+// Painel de detalhes: SÓ na home/Recentes.
 function renderDetail(g) {
   const d = $('detail');
-  if (!g) { d.innerHTML = '<h2>Biblioteca</h2><p class="muted">Nenhum jogo selecionado.</p>'; return; }
+  if (!g) { d.innerHTML = '<h2>Recentes</h2><p class="muted">Nenhum jogo selecionado.</p>'; return; }
   const running = state.activeGameId === g.id;
   d.innerHTML = `
     <h2>${esc(g.name)}</h2>
     <div class="badges"><span class="badge">${sourceName(g.source)}</span>
       ${g.sizeBytes ? `<span class="badge">${(g.sizeBytes / 1e9).toFixed(1).replace('.', ',')} GB</span>` : ''}
       ${running ? '<span class="badge">▶ em sessão</span>' : ''}</div>
-    <div class="playRow">
-      <button class="primary" id="playBtn">${running ? 'Sessão em andamento…' : '▶ Jogar'}</button>
-      <button id="favBtn" title="Favorito (F)">${g.favorite ? '★ Favorito' : '☆ Favoritar'}</button>
-      ${g.source === 'manual' ? '<button id="removeBtn">Remover</button>' : ''}
-    </div>
     <div class="stats">
       <div class="stat"><b>${fmtHours(g.playtimeSeconds)}</b><span>tempo pelo launcher</span></div>
       <div class="stat"><b>${g.lastFps?.hasData ? g.lastFps.avgFps + ' FPS' : '—'}</b><span>última sessão</span></div>
@@ -100,10 +212,9 @@ function renderDetail(g) {
       <form class="addTodo" id="todoForm"><input id="todoInput" maxlength="200" placeholder="Novo afazer para este jogo…"><button class="primary">Adicionar</button></form>
     </section>
     <section class="box"><h3>📊 FPS da última sessão</h3>${fpsHtml(g)}</section>
-    <section class="box"><h3>🏆 Conquistas</h3><div id="achBox">${achievementsHtml(g)}</div></section>`;
-  $('playBtn').onclick = () => launch(g.id);
-  $('favBtn').onclick = async () => { state = await window.launcher.toggleFavorite(g.id); render(); };
-  const rm = $('removeBtn'); if (rm) rm.onclick = async () => { state = await window.launcher.removeManual(g.id); selectedId = null; render(); toast('Jogo manual removido do launcher.'); };
+    <section class="box"><h3>🏆 Conquistas</h3><div id="achBox">${achievementsHtml(g)}</div></section>
+    ${g.source === 'manual' ? '<section class="box"><button id="removeBtn">Remover do launcher</button></section>' : ''}`;
+  const rm = $('removeBtn'); if (rm) rm.onclick = () => removeManual(g.id);
   $('todoForm').onsubmit = async e => {
     e.preventDefault();
     const text = $('todoInput').value.trim(); if (!text) return;
@@ -133,11 +244,12 @@ async function refresh(rescan) {
   render();
 }
 $('search').addEventListener('input', render);
-document.querySelectorAll('#filters button').forEach(b => b.onclick = () => {
-  filter = b.dataset.filter;
-  document.querySelectorAll('#filters button').forEach(x => x.classList.toggle('active', x === b));
-  render();
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
+  tab = b.dataset.tab; render();
 });
+$('row').addEventListener('wheel', e => {
+  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { $('row').scrollLeft += e.deltaY; e.preventDefault(); }
+}, { passive: false });
 $('rescanBtn').onclick = async () => { toast('Procurando jogos na Steam e na Epic…'); await refresh(true); toast(`${state.games.length} jogo(s) na biblioteca.`); };
 $('addBtn').onclick = async () => { state = await window.launcher.addManual(); render(); };
 $('overlayBtn').onclick = () => window.launcher.toggleOverlay();
@@ -150,11 +262,16 @@ $('saveSettingsBtn').onclick = async () => {
 $('clearKeyBtn').onclick = async () => { state = await window.launcher.saveSettings({ clearSteamApiKey: true }); toast('Chave apagada.'); };
 document.addEventListener('keydown', e => {
   if (/INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
-  const list = visibleGames(); const i = list.findIndex(g => g.id === selectedId);
+  const { games: list } = currentList();
+  const i = list.findIndex(g => g.id === selectedId);
+  const cols = tab === 'recent' ? 1
+    : Math.max(1, Math.floor(($('grid').clientWidth - 20) / 188));
   if (e.key === 'ArrowRight' && list[i + 1]) select(list[i + 1].id, true);
   else if (e.key === 'ArrowLeft' && list[i - 1]) select(list[i - 1].id, true);
+  else if (e.key === 'ArrowDown' && tab !== 'recent' && list[i + cols]) select(list[i + cols].id, true);
+  else if (e.key === 'ArrowUp' && tab !== 'recent' && list[i - cols]) select(list[i - cols].id, true);
   else if (e.key === 'Enter' && selected()) launch(selected().id);
-  else if ((e.key === 'f' || e.key === 'F') && selected()) $('favBtn')?.click();
+  else if ((e.key === 'f' || e.key === 'F') && selected()) toggleFav(selected().id);
 });
 // ---------- Atualização automática ----------
 let updateDismissedFor = null;
