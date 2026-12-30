@@ -3,13 +3,19 @@ const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { spawn, execFile } = require('child_process');
-const { parseLibraryFolders, scanSteamLibrary, scanEpic, steamCoverUrls } = require('./lib/games');
+const { parseLibraryFolders, scanSteamLibrary, scanEpic, steamCoverUrls,
+  artCacheEntry, steamArtFromCache, steamArtFromSearchMatch } = require('./lib/games');
 const { parsePresentMonCsv, summarizeFrames, performanceTips } = require('./lib/fps');
 const A = require('./lib/accounts');
 const H = require('./lib/achievements');
 const S = require('./lib/scan');
 const sessionLib = require('./lib/session');
 const { matchProcess, parseTasklistCsv, createTracker } = sessionLib;
+// F9/overlay: observador de tecla (PowerShell + GetAsyncKeyState) como
+// caminho alternativo ao globalShortcut, gate de dedupe entre as fontes
+// e trava "overlay só com sessão ativa" — lógica pura em lib/f9watcher.
+const { createF9LineBuffer, createF9ToggleGate, canOpenOverlay,
+  decideF9Toggle, buildF9WatcherCommand } = require('./lib/f9watcher');
 // anyProcessUnder (lib nova): qualquer processo sob a pasta do jogo conta
 // como vivo. Fallback local caso a lib ainda não o exporte.
 const anyProcessUnder = typeof sessionLib.anyProcessUnder === 'function'
@@ -52,7 +58,12 @@ function loadStore() {
   } catch {}
 }
 let localGames = []; // instalados Steam/Epic (varredura local)
-let overlayHotkey = { registered: false, error: '', lastF9At: null, lastToggleAt: null, visible: false };
+// Diagnóstico interno do F9/overlay (estado via IPC existente; sem UI
+// própria). watcher* = observador PowerShell da sessão atual.
+let overlayHotkey = { registered: false, error: '', lastF9At: null, lastToggleAt: null, visible: false,
+  lastF9Source: '', watcherRunning: false, watcherReady: false, watcherError: '', lastWatcherAt: null };
+const f9Gate = createF9ToggleGate({ windowMs: 500 });
+let f9Watcher = null; // { child, session, stopping } — só durante a sessão
 let accountSyncing = { steam: false, epic: false };
 function saveStore() {
   try { fs.mkdirSync(path.dirname(dataPath()), { recursive: true }); fs.writeFileSync(dataPath(), JSON.stringify(store, null, 2)); } catch {}
@@ -389,7 +400,7 @@ async function enrichSteamNames(list) {
   const pending = list.filter(g => g.source === 'steam' && g.needsName);
   for (const g of pending) {
     const cached = store.steamMeta[g.appid];
-    if (cached && cached.name) { g.name = cached.name; if (cached.header) g.header = cached.header; continue; }
+    if (cached && cached.name) { g.name = cached.name; if (cached.header) Object.assign(g, steamCoverUrls(g.appid, { headerImage: cached.header })); continue; }
     if (cached && cached.failedAt && Date.now() - cached.failedAt < 7 * 24 * 3600 * 1000) continue;
     try {
       const url = `https://store.steampowered.com/api/appdetails?appids=${g.appid}&filters=basic&cc=br&l=portuguese`;
@@ -398,7 +409,7 @@ async function enrichSteamNames(list) {
       const data = json && json[g.appid] && json[g.appid].success ? json[g.appid].data : null;
       if (data && data.name) {
         g.name = data.name;
-        if (data.header_image) g.header = data.header_image;
+        if (data.header_image) Object.assign(g, steamCoverUrls(g.appid, { headerImage: data.header_image }));
         store.steamMeta[g.appid] = { name: data.name, header: data.header_image || '', at: Date.now() };
       } else {
         store.steamMeta[g.appid] = { failedAt: Date.now() };
@@ -430,6 +441,18 @@ async function scanLocal() {
     for (const lib of libraries) found.push(...scanSteamLibrary(lib));
     found.push(...scanEpic(process.env, await epicRegistryValues()));
     await enrichSteamNames(found);
+    // Jogo Steam novo (ex.: ZZZ) pode não ter arte no caminho legado:
+    // busca pelo nome na loja e guarda a URL com hash no cache. Teto por
+    // varredura; cache (acerto ou erro recente) não consome teto.
+    let artBudget = 40;
+    for (const g of found) {
+      if (g.source !== 'steam' || !g.name) continue;
+      const cached = store.artCache[S.normalizeName(g.name)];
+      if (cached && cached.appid) { const art = steamArtFromCache(cached); if (art) { const { appid, ...rest } = art; Object.assign(g, rest); } continue; }
+      if (cached && cached.missAt && Date.now() - cached.missAt < 7 * 24 * 3600 * 1000) continue;
+      if (artBudget-- <= 0) break;
+      await findSteamArt(g, { artOnly: true }).catch(() => {});
+    }
   }
   localGames = found;
   return found;
@@ -447,7 +470,11 @@ function rebuildGames() {
       appid: g.appid || (/^\d+$/.test(a.appid || '') ? a.appid : ''),
       accountPlaytimeMinutes: a.accountPlaytimeMinutes ?? g.accountPlaytimeMinutes ?? null,
       cover: g.cover || a.cover, header: g.header || a.header,
-      hero: g.hero || a.hero, logo: g.logo || a.logo,
+      hero: g.hero || a.hero, logo: g.logo || a.logo, capsule: g.capsule || a.capsule,
+      coverCandidates: (g.coverCandidates && g.coverCandidates.length) ? g.coverCandidates : a.coverCandidates,
+      heroCandidates: (g.heroCandidates && g.heroCandidates.length) ? g.heroCandidates : a.heroCandidates,
+      headerCandidates: (g.headerCandidates && g.headerCandidates.length) ? g.headerCandidates : a.headerCandidates,
+      logoCandidates: (g.logoCandidates && g.logoCandidates.length) ? g.logoCandidates : a.logoCandidates,
       namespace: g.namespace || a.namespace, catalogItemId: g.catalogItemId || a.catalogItemId,
       lastPlayedUnix: g.lastPlayedUnix || a.lastPlayedUnix || null };
   };
@@ -485,7 +512,7 @@ function refreshLocalAchievements(force = false) {
       const cached = store.artCache[S.normalizeName(g.name)];
       if (cached && cached.appid) {
         g.appid = String(cached.appid);
-        Object.assign(g, steamCoverUrls(g.appid));
+        Object.assign(g, steamArtFromCache(cached) || steamCoverUrls(g.appid));
         changed = true;
       }
     }
@@ -511,13 +538,22 @@ function refreshLocalAchievements(force = false) {
 }
 async function scanGames() { await scanLocal(); return rebuildGames(); }
 
-// Arte/appid pela busca da loja Steam (scan/manual), com cache local.
-async function findSteamArt(game) {
-  if (game.appid && /^\d+$/.test(game.appid)) { Object.assign(game, steamCoverUrls(game.appid)); return true; }
+// Arte/appid pela busca da loja Steam, com cache local. Com artOnly
+// (jogo Steam que já tem appid), busca pelo nome só pela arte com hash
+// e NÃO sobrescreve appid/id/launchUri do jogo.
+async function findSteamArt(game, opts = {}) {
   const key = S.normalizeName(game.name);
   const cached = store.artCache[key];
-  if (cached && cached.appid) {
-    game.appid = cached.appid; Object.assign(game, steamCoverUrls(cached.appid)); return true;
+  const applyArt = art => {
+    if (!art) return false;
+    const { appid, ...rest } = art;
+    Object.assign(game, rest);
+    if (!opts.artOnly && appid) game.appid = appid;
+    return true;
+  };
+  if (cached && cached.appid) return applyArt(steamArtFromCache(cached));
+  if (!opts.artOnly && game.appid && /^\d+$/.test(game.appid)) {
+    Object.assign(game, steamCoverUrls(game.appid)); return true;
   }
   if (cached && cached.missAt && Date.now() - cached.missAt < 7 * 24 * 3600 * 1000) return false;
   try {
@@ -525,11 +561,12 @@ async function findSteamArt(game) {
     const { ok, json } = await fetchJson(url, {}, 8000);
     const match = ok && json ? S.pickSteamSearchMatch(game.name, json.items) : null;
     if (match) {
-      store.artCache[key] = { appid: match.appid, name: match.name, at: Date.now() };
-      game.appid = match.appid; Object.assign(game, steamCoverUrls(match.appid));
-      return true;
+      store.artCache[key] = artCacheEntry(match);
+      saveStore();
+      return applyArt(steamArtFromSearchMatch(match));
     }
     store.artCache[key] = { missAt: Date.now() };
+    saveStore();
   } catch { /* offline: tenta de novo no próximo rescan */ }
   return false;
 }
@@ -548,124 +585,46 @@ function listExes(dir, depth = 0) {
   }
   return out;
 }
-function regQueryAll(key) {
-  return new Promise(resolve => {
-    if (!isWin) return resolve('');
-    execFile('reg', ['query', key, '/s'], { windowsHide: true, timeout: 30000, maxBuffer: 64 * 1024 * 1024 },
-      (_err, stdout) => resolve(String(stdout || '')));
-  });
-}
-// Varredura fora das lojas, precisa p/ não encher a Biblioteca de
-// programas que não são jogos:
-// - pastas de jogos conhecidas (C:–F: \Games \Jogos \Game, %USERPROFILE%\
-//   Games/Jogos): subpasta com exe válido entra direto, mesmo sem match;
-// - registro: só candidatas de registryCandidates; confidence 'high'
-//   (pasta de jogos) entra direto, 'medium' SÓ com match na loja Steam
-//   (tamanho grande sozinho não basta mais);
-// - Program Files/(x86) como raiz: só com match Steam E exe válido;
-// - Desktop/Downloads: só subpasta com exe forte E match Steam, nunca
-//   arquivo solto. scanGames é substituído a cada rescan (falso positivo
-//   some), respeitando a remoção lembrada.
-const GAME_DIR_RE = /\\(games|jogos|game)(\\|$)/i;
-function isGameDir(p) {
-  if (typeof S.isGameDirPath === 'function') {
-    try { return Boolean(S.isGameDirPath(p)); } catch { /* cai no regex */ }
-  }
-  return GAME_DIR_RE.test(String(p || ''));
-}
+// Varredura fora das lojas (v0.4.4): SÓ pastas de jogos conhecidas
+// (C:–F: \Games \Jogos \Game, %USERPROFILE%\Games/Jogos). Registro de
+// desinstalação, Program Files, Desktop e Downloads NÃO são mais fonte —
+// eram eles que enchiam a Biblioteca de "jogos aleatórios". Subpasta com
+// exe válido entra; rescan substitui os resultados (aleatório antigo
+// some), respeitando a remoção lembrada. Prefere faltar a poluir: jogo
+// fora dessas pastas entra pela adição manual.
 async function scanInstalled() {
   if (!isWin) return;
+  const directRoots = S.knownGameFolderRoots(process.env);
   const byPath = new Map();
-  const rank = { direct: 0, registry: 1, strict: 2 };
-  const addCand = c => {
-    if (!c.installLocation || /steamapps\\common|\\epic games\\/i.test(c.installLocation)) return;
-    if (S.isRemoved({ source: 'scan', name: c.name, installLocation: c.installLocation }, store.removedGames)) return;
-    const key = c.installLocation.toLowerCase().replace(/\\+$/, '');
-    const prev = byPath.get(key);
-    if (!prev) { byPath.set(key, c); return; }
-    // Mesma pasta por duas vias: fica a categoria mais permissiva, mas o
-    // nome/exe do registro (mais confiável) prevalece sobre o da pasta.
-    const merged = { ...prev, ...c,
-      category: rank[prev.category] <= rank[c.category] ? prev.category : c.category,
-      name: c.fromRegistry ? c.name : prev.name,
-      executable: c.executable || prev.executable,
-      sizeBytes: c.sizeBytes ?? prev.sizeBytes,
-      strongExe: Boolean((prev.strongExe || c.strongExe) && !prev.fromRegistry && !c.fromRegistry) };
-    byPath.set(key, merged);
-  };
-  const uninstallKeys = [
-    'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
-    'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
-    'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
-  ];
-  for (const key of uninstallKeys) {
-    for (const c of S.registryCandidates(S.parseRegUninstall(await regQueryAll(key)))) {
-      const confidence = c.confidence || (isGameDir(c.installLocation) ? 'high' : 'medium');
-      addCand({ ...c, fromRegistry: true,
-        category: confidence === 'high' ? 'direct' : 'registry' });
+  for (const root of directRoots) {
+    let entries = [];
+    try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) {
+      if (!e.isDirectory()) continue;
+      const cand = S.gameFolderCandidate(root, e.name, store.removedGames);
+      if (!cand) continue;
+      const installLocation = path.join(root, e.name);
+      if (/steamapps\\common|\\epic games\\/i.test(installLocation)) continue;
+      const key = installLocation.toLowerCase();
+      if (!byPath.has(key)) byPath.set(key, { name: cand.name || S.cleanDisplayName(e.name), installLocation });
     }
   }
-  const directRoots = ['C', 'D', 'E', 'F'].flatMap(d =>
-    [`${d}:\\Games`, `${d}:\\Jogos`, `${d}:\\Game`]);
-  if (process.env.USERPROFILE) {
-    directRoots.push(path.join(process.env.USERPROFILE, 'Games'),
-      path.join(process.env.USERPROFILE, 'Jogos'));
-  }
-  const strictRoots = ['C:\\Program Files', 'C:\\Program Files (x86)'];
-  const desktopRoots = [];
-  for (const base of [process.env.USERPROFILE, process.env.PUBLIC]) {
-    if (base) desktopRoots.push(path.join(base, 'Desktop'), path.join(base, 'Downloads'));
-  }
-  const addSubfolders = (roots, category, strongExe) => {
-    for (const root of roots) {
-      let entries = [];
-      try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { continue; }
-      for (const e of entries) {
-        if (!e.isDirectory() || S.isBadFolder(e.name)) continue;
-        addCand({ name: S.cleanDisplayName(e.name),
-          installLocation: path.join(root, e.name),
-          executable: '', sizeBytes: null, category, strongExe: Boolean(strongExe) });
-      }
-    }
-  };
-  addSubfolders(directRoots, 'direct', false);
-  addSubfolders(strictRoots, 'strict', false);
-  addSubfolders(desktopRoots, 'strict', true);
-  // Resolve o exe de cada candidata (diretas primeiro).
-  const candidates = [...byPath.values()]
-    .sort((a, b) => rank[a.category] - rank[b.category]).slice(0, 220);
-  const isStrongExe = (picked, exe, name) => {
-    if (picked && picked.score >= 50) return true; // nome do exe casa c/ o jogo
-    let size = picked ? picked.size : 0;
-    if (!size) { try { size = fs.statSync(exe).size; } catch {} }
-    const base = S.normalizeName(path.basename(exe, '.exe')).replace(/ /g, '');
-    const target = S.normalizeName(name).replace(/ /g, '');
-    return Boolean(base && target && (target.includes(base) || base.includes(target)))
-      || size >= 30 * 1024 * 1024;
-  };
   const resolved = [];
-  for (const c of candidates) {
-    let exe = c.executable && fs.existsSync(c.executable)
-      && !S.isBadExe(path.basename(c.executable)) ? c.executable : '';
-    let picked = null;
-    if (!exe) {
-      picked = S.pickExe(listExes(c.installLocation), c.name);
-      if (picked) exe = picked.path;
-    }
-    if (!exe) continue;
-    if (c.strongExe && !isStrongExe(picked, exe, c.name)) continue;
-    resolved.push({ category: c.category, game: { id: `scan:${exe.toLowerCase()}`, source: 'scan',
+  for (const c of [...byPath.values()].slice(0, 220)) {
+    const picked = S.pickExe(listExes(c.installLocation), c.name);
+    if (!picked) continue;
+    const exe = picked.path;
+    resolved.push({ id: `scan:${exe.toLowerCase()}`, source: 'scan',
       appid: '', name: c.name, installed: true, accountPlaytimeMinutes: null,
       installLocation: c.installLocation, executable: exe, launchUri: '',
       cover: '', header: '', hero: '', capsule: '', logo: '',
-      sizeBytes: c.sizeBytes, lastPlayedUnix: null } });
+      coverCandidates: [], heroCandidates: [], headerCandidates: [], logoCandidates: [],
+      sizeBytes: null, lastPlayedUnix: null });
   }
-  // Busca na Steam com teto por rescan (cache não consome teto):
-  // candidatas que dependem de match primeiro, depois manuais, depois
-  // diretas (só p/ arte/appid das conquistas locais).
+  // Arte/appid pelo nome (alimenta capa e conquistas locais), com teto
+  // por rescan; cache não consome teto.
   let searchBudget = 80;
   const searchArt = async game => {
-    if (/^\d+$/.test(game.appid || '')) return findSteamArt(game);
     const cached = store.artCache[S.normalizeName(game.name)];
     const freshCache = cached && (cached.appid
       || (cached.missAt && Date.now() - cached.missAt < 7 * 24 * 3600 * 1000));
@@ -675,17 +634,15 @@ async function scanInstalled() {
     }
     return findSteamArt(game);
   };
-  const searchBatch = async gamesToSearch => {
-    for (let i = 0; i < gamesToSearch.length; i += 6) {
-      await Promise.allSettled(gamesToSearch.slice(i, i + 6).map(searchArt));
+  const searchBatch = async list => {
+    for (let i = 0; i < list.length; i += 6) {
+      await Promise.allSettled(list.slice(i, i + 6).map(searchArt));
     }
   };
-  await searchBatch(resolved.filter(r => r.category !== 'direct').map(r => r.game));
   await searchBatch(store.manualGames.filter(g => !g.appid));
-  await searchBatch(resolved.filter(r => r.category === 'direct').map(r => r.game));
-  store.scanGames = resolved
-    .filter(r => r.category === 'direct' || r.game.appid)
-    .map(r => r.game);
+  await searchBatch(resolved);
+  store.scanGames = S.replaceScanGames(store.scanGames, resolved,
+    { removed: store.removedGames, roots: directRoots });
   saveStore();
 }
 let rescanning = null;
@@ -957,6 +914,10 @@ function finishSession(reason = 'ended') {
   if (!session) return;
   activeSession = null;
   session.finishing = true;
+  // Fim da sessão = fim do overlay e do observador de F9, sempre.
+  stopF9Watcher();
+  hideOverlay();
+  f9Gate.reset();
   if (session.pollTimer) clearInterval(session.pollTimer);
   if (session.pmRestartTimer) { clearTimeout(session.pmRestartTimer); session.pmRestartTimer = null; }
   if (session.presentmon && !session.presentmon.killed) {
@@ -971,7 +932,7 @@ function finishSession(reason = 'ended') {
   store.lastFps[session.gameId] = { ...(record.fps || {}), error: record.fpsError,
     tips: record.tips, at: record.endedAt, hasData: Boolean(record.fps) };
   saveStore();
-  overlayData = { visible: overlayData.visible, gameName: '', fps: null, frameMs: null, startedAt: null,
+  overlayData = { visible: false, gameName: '', fps: null, frameMs: null, startedAt: null,
     status: record.fps ? `Última sessão: média ${record.fps.avgFps} FPS · 1% low ${record.fps.onePercentLowFps} FPS.`
       : 'Sessão encerrada sem medição de FPS. Veja o motivo no launcher.' };
   sendOverlay(); notify();
@@ -996,7 +957,14 @@ function beginSession(game, knownPid) {
     session.achSnapshot = H.readLocalAchievements(process.env, appid, session.installLocation).list;
   }
   activeSession = session;
-  overlayData = { visible: overlayData.visible, gameName: game.name, fps: null, frameMs: null,
+  // Sessão nova começa com overlay fechado, gate limpo, janela do
+  // overlay pré-criada (1º F9 não espera criar janela) e observador de
+  // F9 de pé. Nada disso pode derrubar a sessão se falhar.
+  f9Gate.reset();
+  hideOverlay();
+  ensureOverlayWindow();
+  startF9Watcher(session);
+  overlayData = { visible: false, gameName: game.name, fps: null, frameMs: null,
     startedAt, status: knownPid ? 'Iniciando medição de FPS…' : 'Aguardando o processo do jogo aparecer…' };
   sendOverlay(); notify();
   if (knownPid) {
@@ -1017,39 +985,164 @@ function createMainWindow() {
 }
 function createOverlayWindow() {
   const { workArea } = screen.getPrimaryDisplay();
-  overlayWin = new BrowserWindow({ width: 340, height: 150, x: workArea.x + 18, y: workArea.y + 18,
+  const win = new BrowserWindow({ width: 340, height: 150, x: workArea.x + 18, y: workArea.y + 18,
     frame: false, transparent: true, resizable: false, movable: false, focusable: false,
     alwaysOnTop: true, skipTaskbar: true, show: false, hasShadow: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false } });
-  overlayWin.setAlwaysOnTop(true, 'screen-saver');
-  overlayWin.setIgnoreMouseEvents(true, { forward: true });
-  overlayWin.loadFile(path.join(__dirname, 'renderer', 'overlay.html'));
-  overlayWin.webContents.on('did-finish-load', sendOverlay);
+  overlayWin = win;
+  win.setAlwaysOnTop(true, 'screen-saver');
+  win.setIgnoreMouseEvents(true, { forward: true });
+  win.loadFile(path.join(__dirname, 'renderer', 'overlay.html'));
+  win.webContents.on('did-finish-load', sendOverlay);
+  win.on('closed', () => {
+    if (overlayWin === win) overlayWin = null; // recria no próximo uso
+    overlayHotkey.visible = false;
+    overlayData.visible = false;
+  });
+}
+// Janela pré-criada e escondida; recria se foi destruída. Falha aqui
+// nunca derruba sessão/FPS — só o overlay fica indisponível.
+function ensureOverlayWindow() {
+  if (overlayWin && !overlayWin.isDestroyed()) return overlayWin;
+  try { createOverlayWindow(); } catch (e) {
+    console.log('[overlay] não foi possível criar a janela:', e.message);
+    overlayWin = null;
+  }
+  return overlayWin;
+}
+function hideOverlay() {
+  if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible()) overlayWin.hide();
+  overlayHotkey.visible = false;
+  overlayData.visible = false;
+  sendOverlay();
 }
 // Mostrar/esconder derivado da janela real (nada de flag dessincronizada).
-// A cada exibição: sempre no topo (screen-saver), sem roubar foco, clique
-// atravessa. Abrir/fechar o overlay nunca toca na sessão.
+// A cada exibição: sempre no topo (screen-saver), sem roubar foco do jogo
+// (showInactive + focusable false), clique atravessa (forward). Overlay
+// SÓ abre com sessão de jogo ativa — sem sessão, qualquer fonte (F9 pelo
+// atalho global, observador ou IPC) só garante que ele está fechado.
+// Abrir/fechar o overlay nunca toca na sessão/horas/FPS.
 function toggleOverlay(source = 'button') {
-  const now = Date.now();
-  overlayHotkey.lastToggleAt = now;
-  if (source === 'F9') overlayHotkey.lastF9At = now;
-  if (!overlayWin || overlayWin.isDestroyed()) createOverlayWindow();
-  if (overlayWin.isVisible()) {
-    overlayWin.hide();
-  } else {
-    overlayWin.setAlwaysOnTop(true, 'screen-saver');
-    overlayWin.setIgnoreMouseEvents(true, { forward: true });
-    overlayWin.showInactive();
-    overlayWin.moveTop();
+  if (!canOpenOverlay(activeSession)) {
+    hideOverlay();
+    notify();
+    return false;
   }
-  overlayHotkey.visible = overlayWin.isVisible();
+  const win = ensureOverlayWindow();
+  if (!win) return false;
+  overlayHotkey.lastToggleAt = Date.now();
+  if (win.isVisible()) {
+    win.hide();
+  } else {
+    // Canto superior esquerdo do monitor onde o cursor está (em geral o
+    // do jogo, em setup com mais de um monitor).
+    try {
+      const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+      win.setBounds({ x: display.workArea.x + 18, y: display.workArea.y + 18, width: 340, height: 150 });
+    } catch {}
+    win.setAlwaysOnTop(true, 'screen-saver');
+    win.setIgnoreMouseEvents(true, { forward: true });
+    try { win.setFocusable(false); } catch {}
+    win.showInactive();
+    win.moveTop();
+  }
+  overlayHotkey.visible = win.isVisible();
   overlayData.visible = overlayHotkey.visible;
   sendOverlay();
-  notify(); // configurações mostram o diagnóstico do F9 ao vivo
+  notify(); // diagnóstico do F9 ao vivo no estado
   return overlayHotkey.visible;
 }
-// F9 global: se já está registrado por nós, não desregistra à toa; senão
-// tenta e retenta algumas vezes (outro app pode soltar o atalho).
+// Um aperto físico de F9, venha do globalShortcut ou do observador:
+// trava de sessão primeiro (sem jogo, não faz nada e nem consome o
+// gate), dedupe entre as fontes depois. Ver lib/f9watcher.
+function handleF9Press(source) {
+  const now = Date.now();
+  overlayHotkey.lastF9At = now;
+  overlayHotkey.lastF9Source = source;
+  const decision = decideF9Toggle({ session: activeSession, source, now, gate: f9Gate });
+  if (!decision.toggle) {
+    // Sem notify: F9 segurado/repetido não pode virar enxurrada de
+    // re-render; o diagnóstico fica nos campos de overlayHotkey.
+    console.log(`[overlay] F9 (${source}) ignorado: ${decision.reason}`);
+    return false;
+  }
+  return toggleOverlay(source);
+}
+// Observador de F9 da sessão: PowerShell leve lendo o estado físico da
+// tecla (GetAsyncKeyState, sem hook e sem injeção) e imprimindo
+// LUME_F9_DOWN a cada aperto. Nasce com a sessão, morre com ela (e no
+// fechamento do app; se o launcher cair, o próprio script percebe o pai
+// sumido e sai). Se o PowerShell falhar/for barrado, loga, marca no
+// diagnóstico e segue só com o globalShortcut — sem loop de reinício.
+function startF9Watcher(session) {
+  if (!isWin || !session) return;
+  if (f9Watcher && f9Watcher.session === session && !f9Watcher.child.killed) return;
+  stopF9Watcher();
+  const { file, args } = buildF9WatcherCommand({ parentPid: process.pid });
+  let child;
+  try {
+    child = spawn(file, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (e) {
+    overlayHotkey.watcherRunning = false;
+    overlayHotkey.watcherReady = false;
+    overlayHotkey.watcherError = `Observador F9 não iniciou: ${e.message}`;
+    console.log('[overlay]', overlayHotkey.watcherError);
+    notify();
+    return;
+  }
+  const watcher = { child, session, stopping: false };
+  f9Watcher = watcher;
+  overlayHotkey.watcherRunning = true;
+  overlayHotkey.watcherReady = false;
+  overlayHotkey.watcherError = '';
+  const parser = createF9LineBuffer();
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', chunk => {
+    for (const ev of parser.push(chunk)) {
+      if (ev.type === 'ready') {
+        overlayHotkey.watcherReady = true;
+        console.log('[overlay] observador F9 pronto (GetAsyncKeyState)');
+        notify();
+      } else if (ev.type === 'down') {
+        overlayHotkey.lastWatcherAt = Date.now();
+        // Linha atrasada de sessão já encerrada/trocada não alterna nada.
+        if (activeSession === session) handleF9Press('watcher');
+      }
+      // 'up' é só diagnóstico: soltar a tecla não faz nada.
+    }
+  });
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', d => { stderr = (stderr + d).slice(-500); });
+  const fail = message => {
+    if (f9Watcher !== watcher) return; // já parado/substituído
+    f9Watcher = null;
+    overlayHotkey.watcherRunning = false;
+    overlayHotkey.watcherReady = false;
+    overlayHotkey.watcherError = message;
+    console.log('[overlay]', message, stderr.trim() ? `(${stderr.trim().slice(0, 300)})` : '');
+    notify();
+  };
+  child.on('error', e => fail(`Observador F9 falhou: ${e.message}. Seguindo só com o atalho global.`));
+  child.on('close', code => {
+    if (watcher.stopping || f9Watcher !== watcher) return;
+    fail(`Observador F9 encerrou (código ${code}). Seguindo só com o atalho global.`);
+  });
+  notify();
+}
+function stopF9Watcher() {
+  const watcher = f9Watcher;
+  f9Watcher = null;
+  overlayHotkey.watcherRunning = false;
+  overlayHotkey.watcherReady = false;
+  if (!watcher) return;
+  watcher.stopping = true;
+  try { if (!watcher.child.killed) watcher.child.kill(); } catch {}
+}
+// F9 global (reserva do observador): se já está registrado por nós, não
+// desregistra à toa; senão tenta e retenta algumas vezes (outro app pode
+// soltar o atalho). Registrado ou não, sem sessão ativa ele não abre o
+// overlay — handleF9Press trava.
 function registerOverlayHotkey(attempt = 0) {
   if (globalShortcut.isRegistered('F9')) {
     overlayHotkey = { ...overlayHotkey, registered: true, error: '',
@@ -1059,14 +1152,13 @@ function registerOverlayHotkey(attempt = 0) {
   }
   let ok = false;
   try {
-    ok = globalShortcut.register('F9', () => toggleOverlay('F9'))
+    ok = globalShortcut.register('F9', () => handleF9Press('globalShortcut'))
       && globalShortcut.isRegistered('F9');
   } catch (e) { console.log('[overlay] registro F9 falhou:', e.message); }
   overlayHotkey = { ...overlayHotkey, registered: Boolean(ok),
-    error: ok ? '' : 'F9 não registrou (outro programa pode estar usando a tecla). '
-      + 'Use o botão Overlay no launcher. E atenção: em tela cheia exclusiva o overlay '
-      + 'pode não aparecer por cima do jogo; prefira janela sem bordas.' };
-  if (!ok) overlayData.status = overlayHotkey.error;
+    error: ok ? '' : 'F9 não registrou no atalho global (outro programa pode estar usando a tecla). '
+      + 'Durante a sessão, o observador de tecla tenta o caminho alternativo. '
+      + 'Em tela cheia exclusiva o overlay pode não aparecer por cima do jogo; prefira janela sem bordas.' };
   console.log(`[overlay] F9 registrado: ${ok}`);
   notify();
   if (!ok && attempt < 3) setTimeout(() => registerOverlayHotkey(attempt + 1), 5000 * (attempt + 1));
@@ -1732,5 +1824,5 @@ app.whenReady().then(async () => {
   setTimeout(() => { libraryRescan().catch(e => console.log('[scan] inicial falhou:', e.message)); }, 800);
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createMainWindow(); });
 });
-app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('will-quit', () => { stopF9Watcher(); globalShortcut.unregisterAll(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
