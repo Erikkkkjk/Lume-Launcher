@@ -3,21 +3,17 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const S = require('../src/lib/scan');
+const G = require('../src/lib/games');
 const fx = n => fs.readFileSync(path.join(__dirname, 'fixtures', n), 'utf8');
 
-test('registro: parse de reg query /s e heurística de candidatos', () => {
+test('registro não é mais fonte: parse ok, candidatos sempre vazios', () => {
   const entries = S.parseRegUninstall(fx('registry-uninstall.txt'));
   assert.equal(entries.length, 5);
-  const cands = S.registryCandidates(entries);
-  // Fora: vcredist, Discord, update do Windows — e CS2: registro sem exe e
-  // fora de pasta de jogos não vira jogo sozinho (a loja já traz o CS2).
-  // Dentro: Hades em C:\Games (confiança alta).
-  assert.deepEqual(cands.map(c => c.name), ['Hades']);
-  const hades = cands[0];
-  assert.equal(hades.confidence, 'high');
-  assert.ok(hades.signals.includes('games-folder'));
-  assert.equal(hades.executable, 'C:\\Games\\Hades\\Hades.exe');
-  assert.ok(hades.sizeBytes > 100 * 1024 * 1024);
+  // Nem o Hades em C:\\Games entra pelo registro: pasta de jogos entra
+  // pela varredura de pastas, não pelo registro (aleatórios da v0.4.3).
+  assert.deepEqual(S.registryCandidates(entries), []);
+  assert.deepEqual(S.registryCandidates([]), []);
+  assert.deepEqual(S.registryCandidates(null), []);
 });
 test('pickExe ignora ajudantes e prefere o exe do jogo', () => {
   const exe = S.pickExe([
@@ -64,46 +60,80 @@ test('isGameDirPath: pasta de jogos é sinal forte, raiz não', () => {
   assert.equal(S.isGameDirPath('C:\\Program Files\\Hades'), false);
   assert.equal(S.isGameDirPath('D:\\SteamLibrary\\steamapps\\common\\CS2'), false);
 });
-test('registro: utilitário grande fora, jogo em Games dentro, medium com sinais', () => {
-  const GB_KB = 2 * 1024 * 1024; // EstimatedSize em KB (2GB)
+test('registro: nenhum sinal (tamanho/exe/pasta) traz jogo de volta', () => {
+  const GB_KB = 100 * 1024 * 1024;
   const entries = [
-    // Utilitário grande com exe casando: NOT_GAME barra.
     { displayName: 'CapCut', installLocation: 'C:\\Program Files\\CapCut',
       displayIcon: 'C:\\Program Files\\CapCut\\CapCut.exe', estimatedSizeKB: GB_KB,
       publisher: 'ByteDance' },
-    { displayName: 'Notion', installLocation: 'C:\\Users\\Erik\\AppData\\Local\\Notion',
-      displayIcon: 'C:\\Users\\Erik\\AppData\\Local\\Notion\\Notion.exe',
-      estimatedSizeKB: GB_KB, publisher: 'Notion Labs' },
-    { displayName: 'Dolphin', installLocation: 'C:\\Program Files\\Dolphin',
-      displayIcon: 'C:\\Program Files\\Dolphin\\Dolphin.exe', estimatedSizeKB: GB_KB },
-    // Programa qualquer grande em Program Files, exe sem casar com o nome: fora.
-    { displayName: 'Editor de Fotos Pro', installLocation: 'C:\\Program Files\\FotoPro',
-      displayIcon: 'C:\\Program Files\\FotoPro\\fp.exe', estimatedSizeKB: GB_KB,
-      publisher: 'FotoPro Inc' },
-    // Publisher de utilitário barra o medium mesmo com sinais.
-    { displayName: 'Creative Cloud', installLocation: 'C:\\Program Files\\Creative',
-      displayIcon: 'C:\\Program Files\\Creative\\Creative.exe', estimatedSizeKB: GB_KB,
-      publisher: 'Adobe Inc.' },
-    // Jogo de verdade fora de pasta de jogos: medium (grande + exe casando).
-    { displayName: 'Baldur\'s Gate 3', installLocation: 'D:\\BG3',
-      displayIcon: 'D:\\BG3\\bin\\bg3.exe', estimatedSizeKB: 100 * 1024 * 1024,
+    { displayName: "Baldur's Gate 3", installLocation: 'D:\\BG3',
+      displayIcon: 'D:\\BG3\\bin\\bg3.exe', estimatedSizeKB: GB_KB,
       publisher: 'Larian Studios' },
-    // Jogo em pasta de jogos sem DisplayIcon nem tamanho: high mesmo assim.
     { displayName: 'Jogo de Fora', installLocation: 'C:\\Games\\Jogo de Fora',
-      displayIcon: '', estimatedSizeKB: 0 },
-    // Pequeno demais conhecido, mesmo em Games: fora.
-    { displayName: 'Mini App', installLocation: 'C:\\Games\\Mini App',
-      displayIcon: 'C:\\Games\\Mini App\\Mini App.exe', estimatedSizeKB: 1024 },
-    // Pasta de sistema: fora.
-    { displayName: 'Coisa do Sistema', installLocation: 'C:\\Windows\\Coisa',
-      displayIcon: 'C:\\Windows\\Coisa\\Coisa.exe', estimatedSizeKB: GB_KB },
+      displayIcon: 'C:\\Games\\Jogo de Fora\\Jogo de Fora.exe',
+      estimatedSizeKB: GB_KB },
+    { displayName: 'Programa Aleatório', installLocation: 'C:\\Program Files\\Aleatorio',
+      displayIcon: 'C:\\Program Files\\Aleatorio\\Aleatorio.exe',
+      estimatedSizeKB: GB_KB, publisher: 'Alguém' },
   ];
-  const cands = S.registryCandidates(entries);
-  assert.deepEqual(cands.map(c => [c.name, c.confidence]),
-    [['Baldur\'s Gate 3', 'medium'], ['Jogo de Fora', 'high']]);
-  assert.equal(cands[0].executable, 'D:\\BG3\\bin\\bg3.exe');
-  assert.ok(cands[0].signals.includes('exe-name-match'));
-  assert.equal(cands[1].executable, ''); // main escolhe com pickExe
+  assert.deepEqual(S.registryCandidates(entries), []);
+});
+test('pastas de jogos conhecidas: raízes e candidata de subpasta', () => {
+  const roots = S.knownGameFolderRoots({ USERPROFILE: 'C:\\Users\\Erik' });
+  for (const r of ['C:\\Games', 'D:\\Jogos', 'E:\\Game', 'F:\\Games',
+    'C:\\Users\\Erik\\Games', 'C:\\Users\\Erik\\Jogos']) {
+    assert.ok(roots.includes(r), r);
+  }
+  assert.ok(!roots.some(r => /Program Files|Desktop|Downloads/i.test(r)));
+  const cand = S.gameFolderCandidate('D:\\Games', 'Hades');
+  assert.equal(cand.name, 'Hades');
+  assert.equal(cand.installLocation, 'D:\\Games\\Hades');
+  assert.equal(cand.confidence, 'high');
+  // Fora de pasta de jogos / pasta ruim / removido: não entra.
+  assert.equal(S.gameFolderCandidate('C:\\Program Files', 'Hades'), null);
+  assert.equal(S.gameFolderCandidate('C:\\Desktop', 'Hades'), null);
+  assert.equal(S.gameFolderCandidate('D:\\Games', 'CapCut'), null);
+  assert.equal(S.gameFolderCandidate('D:\\Games', 'Cache'), null);
+  const removed = [S.removedKey({ source: 'scan', name: 'Hades',
+    installLocation: 'D:\\Games\\Hades' })];
+  assert.equal(S.gameFolderCandidate('D:\\Games', 'Hades', removed), null);
+});
+test('rescan substitui: aleatório antigo some, pasta de jogos fica', () => {
+  const roots = S.knownGameFolderRoots({ USERPROFILE: 'C:\\Users\\Erik' });
+  const previous = [
+    { id: 'scan:1', source: 'scan', name: 'Programa Aleatório',
+      installLocation: 'C:\\Program Files\\Aleatorio',
+      executable: 'C:\\Program Files\\Aleatorio\\Aleatorio.exe' },
+    { id: 'scan:2', source: 'scan', name: 'Desktop Coisa',
+      installLocation: 'C:\\Users\\Erik\\Desktop\\Coisa',
+      executable: 'C:\\Users\\Erik\\Desktop\\Coisa\\Coisa.exe' },
+    { id: 'scan:d:\\games\\hades\\hades.exe', source: 'scan', name: 'Hades',
+      installLocation: 'D:\\Games\\Hades', executable: 'D:\\Games\\Hades\\Hades.exe',
+      appid: '1145360', cover: 'https://cdn/hades.jpg' },
+  ];
+  const next = [
+    { id: 'scan:d:\\games\\hades\\hades.exe', source: 'scan', name: 'Hades',
+      installLocation: 'D:\\Games\\Hades', executable: 'D:\\Games\\Hades\\Hades.exe' },
+    { id: 'scan:3', source: 'scan', name: 'Celeste',
+      installLocation: 'C:\\Users\\Erik\\Games\\Celeste',
+      executable: 'C:\\Users\\Erik\\Games\\Celeste\\Celeste.exe' },
+    // Mesmo no resultado novo, fora de pasta conhecida não entra.
+    { id: 'scan:4', source: 'scan', name: 'FotoPro',
+      installLocation: 'C:\\Program Files\\FotoPro',
+      executable: 'C:\\Program Files\\FotoPro\\FotoPro.exe' },
+    // Ajudante/redistribuível dentro da pasta de jogos: fora.
+    { id: 'scan:5', source: 'scan', name: 'Redist',
+      installLocation: 'D:\\Games\\Redist',
+      executable: 'D:\\Games\\Redist\\vcredist_x64.exe' },
+  ];
+  const removed = [S.removedKey(next[1])];
+  const out = S.replaceScanGames(previous, next, { roots, removed });
+  assert.deepEqual(out.map(g => g.name), ['Hades']);
+  // Arte/appid do mesmo jogo são herdados; o resto do antigo, não.
+  assert.equal(out[0].appid, '1145360');
+  assert.equal(out[0].cover, 'https://cdn/hades.jpg');
+  // Rescan vazio limpa tudo (nada de acumular resultado velho).
+  assert.deepEqual(S.replaceScanGames(previous, [], { roots }), []);
 });
 test('NOT_GAME não mata jogo com nome parecido', () => {
   for (const g of ['SteamWorld Dig', "Assassin's Creed Unity",
@@ -143,4 +173,60 @@ test('isBadFolder: pastas de sistema/utilitário fora, jogo dentro', () => {
   for (const f of ['Hades', 'Games', 'Jogos', 'ELDEN RING']) {
     assert.equal(S.isBadFolder(f), false, f);
   }
+});
+
+test('storesearch ZZZ: match por nome e por sigla, com tiny_image', () => {
+  const items = JSON.parse(fx('storesearch-zzz.json')).items;
+  const byName = S.pickSteamSearchMatch('Zenless Zone Zero', items);
+  assert.equal(byName.appid, '4162040');
+  assert.match(byName.tinyImage, /4162040\/[0-9a-f]+\/capsule_231x87\.jpg/);
+  // "zzz" (como o Erik chama) casa pelas iniciais, não pelo pacote/DLC.
+  assert.equal(S.pickSteamSearchMatch('ZZZ', items).appid, '4162040');
+  assert.equal(S.pickSteamSearchMatch('Jogo Inventado XYZ', items), null);
+});
+test('cadeia de capa 2:3 ordenada, com hash da loja na frente', () => {
+  const items = JSON.parse(fx('storesearch-zzz.json')).items;
+  const match = S.pickSteamSearchMatch('Zenless Zone Zero', items);
+  const art = G.steamArtFromSearchMatch(match);
+  assert.equal(art.appid, '4162040');
+  const files = [...new Set(art.coverCandidates
+    .map(u => u.split(/[?#]/)[0].split('/').pop()))];
+  assert.deepEqual(files, ['library_600x900_2x.jpg', 'library_600x900.jpg',
+    'capsule_616x353.jpg', 'capsule_231x87.jpg', 'header.jpg',
+    'library_hero.jpg', 'logo.png', 'icon.jpg']);
+  // Primeira candidata: capa 2:3 na pasta com hash que a loja devolveu.
+  assert.match(art.coverCandidates[0],
+    /store_item_assets\/steam\/apps\/4162040\/[0-9a-f]+\/library_600x900_2x\.jpg$/);
+  // A tiny_image exata está na cadeia (posição do capsule_231x87).
+  assert.ok(art.coverCandidates.includes(match.tinyImage));
+  // Sem duplicatas e sem URL vazia: placeholder é o último recurso.
+  assert.equal(new Set(art.coverCandidates).size, art.coverCandidates.length);
+  assert.ok(art.coverCandidates.every(u => /^https:\/\//.test(u)));
+});
+test('cadeia de hero/banner ordenada e campos legados compatíveis', () => {
+  const c = G.steamArtCandidates('4162040');
+  const heroFiles = [...new Set(c.hero.map(u => u.split('/').pop()))];
+  assert.deepEqual(heroFiles.slice(0, 4), ['library_hero.jpg',
+    'capsule_616x353.jpg', 'header.jpg', 'capsule_231x87.jpg']);
+  // Caminho novo (store_item_assets) antes do legado, por arquivo.
+  assert.match(c.cover[0], /shared\.cloudflare\.steamstatic\.com\/store_item_assets\/steam\/apps\/4162040\/library_600x900_2x\.jpg$/);
+  assert.match(c.cover[1], /cdn\.cloudflare\.steamstatic\.com\/steam\/apps\/4162040\/library_600x900_2x\.jpg$/);
+  const urls = G.steamCoverUrls('730');
+  assert.equal(urls.cover,
+    'https://cdn.cloudflare.steamstatic.com/steam/apps/730/library_600x900.jpg');
+  assert.ok(urls.coverCandidates.length > 8);
+  assert.deepEqual(G.steamArtCandidates('').cover, []);
+  assert.deepEqual(G.steamArtCandidates('abc').hero, []);
+});
+test('artCache guarda appid achado + tiny_image e reconstrói a cadeia', () => {
+  const items = JSON.parse(fx('storesearch-zzz.json')).items;
+  const match = S.pickSteamSearchMatch('ZZZ', items);
+  const entry = G.artCacheEntry(match, 123);
+  assert.deepEqual(entry, { appid: '4162040', name: 'Zenless Zone Zero',
+    tinyImage: match.tinyImage, headerImage: '', at: 123 });
+  const art = G.steamArtFromCache(entry);
+  assert.equal(art.appid, '4162040');
+  assert.match(art.coverCandidates[0], /\/[0-9a-f]+\/library_600x900_2x\.jpg$/);
+  assert.equal(G.artCacheEntry(null), null);
+  assert.equal(G.steamArtFromCache({ missAt: 1 }), null);
 });
