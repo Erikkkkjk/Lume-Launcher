@@ -1,6 +1,6 @@
 {
-  "version": "0.3.1",
-  "notes": "Visual estilo PS5: home de Recentes com banner nítido, Biblioteca em grade, detecção Epic corrigida e nomes/capas da Steam arrumados.",
+  "version": "0.3.2",
+  "notes": "Correção da verificação de atualizações: download pela rede do Chromium, espelhos alternativos e código de erro visível nas configurações.",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "eb1ef66692c1272ed40577d9a6eddd961dbae481be3a3bb02d06e33268467406"
+  "sha256": "917a16f2a9b52c64ac30adc7827c4dfc0e94c35ad7fc021ea8819274c45acf13"
 }
