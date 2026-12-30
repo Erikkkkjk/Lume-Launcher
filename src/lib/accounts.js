@@ -44,6 +44,9 @@ function parseOwnedGames(json) {
   const list = (json && json.response && json.response.games) || [];
   return list.filter(g => g && g.appid && g.name && !isSteamTool(g.appid, g.name)).map(g => ({
     id: `steam:${g.appid}`, source: 'steam', appid: String(g.appid), name: String(g.name),
+    type: String(g.type || '').toLowerCase(),
+    isDlc: String(g.type || '').toLowerCase() === 'dlc',
+    parentAppid: String(g.parentAppid || g.fullgameAppid || ''),
     installed: false, installLocation: '', executable: '',
     launchUri: `steam://rungameid/${g.appid}`,
     accountPlaytimeMinutes: Number(g.playtime_forever || 0),
@@ -122,9 +125,11 @@ function parseSteamGamesPage(html) {
       lastPlayedUnix: numOrNull(g.rtime_last_played ?? g.last_played
         ?? g.lastPlayed ?? g.lastPlayedUnix ?? g.rtimeLastPlayed) || null,
       achievementsUnlocked: numOrNull(ach.unlocked ?? ach.achieved ?? ach.unlocked_count
-        ?? g.achievements_unlocked ?? g.unlocked_achievements ?? g.achievementsUnlocked),
-      achievementsTotal: numOrNull(ach.total ?? ach.total_count
-        ?? g.achievements_total ?? g.total_achievements ?? g.achievementsTotal),
+        ?? ach.current ?? g.achievements_unlocked ?? g.unlocked_achievements
+        ?? g.achievementsUnlocked ?? g.achievement_unlocked_count),
+      achievementsTotal: numOrNull(ach.total ?? ach.total_count ?? ach.max
+        ?? g.achievements_total ?? g.total_achievements ?? g.achievementsTotal
+        ?? g.achievement_total_count),
     };
     const prev = byId.get(appid);
     if (!prev || entry.playtimeMinutes > prev.playtimeMinutes) byId.set(appid, entry);
@@ -150,15 +155,23 @@ function steamAccountGames(appids, metaByAppid = {}) {
     const name = String(meta.name || '').trim()
       || ((meta.includeUnnamed || includeUnnamedAll) ? `Jogo ${appid}` : '');
     if (!name || isSteamTool(appid, name)) continue;
+    const type = String(meta.type || '').toLowerCase();
     out.push({
       id: `steam:${appid}`, source: 'steam', appid, name,
+      // DLC da conta (rgOwnedApps inclui DLC): marcado aqui, agrupado
+      // fora da grade por groupDlcs (library.js) no main.
+      type, isDlc: meta.isDlc === true || type === 'dlc',
+      parentAppid: String(meta.parentAppid || meta.fullgameAppid || ''),
+      parentName: String(meta.parentName || ''),
       installed: false, installLocation: '', executable: '',
       launchUri: `steam://rungameid/${appid}`,
       accountPlaytimeMinutes: numOrNull(meta.playtimeMinutes ?? meta.accountPlaytimeMinutes),
       lastPlayedUnix: numOrNull(meta.lastPlayedUnix ?? meta.rtime_last_played) || null,
       achievementsUnlocked: numOrNull(meta.achievementsUnlocked),
       achievementsTotal: numOrNull(meta.achievementsTotal),
-      sizeBytes: null, ...steamCoverUrls(appid),
+      sizeBytes: null,
+      ...steamCoverUrls(appid, { tinyImage: meta.tinyImage, headerImage: meta.headerImage || meta.header,
+        capsuleImage: meta.capsuleImage, capsuleImageV5: meta.capsuleImageV5, iconUrl: meta.iconUrl }),
     });
   }
   return out;
@@ -190,13 +203,24 @@ function parseUnlockDate(text) {
   const t = Date.parse(s);
   return Number.isNaN(t) ? null : Math.floor(t / 1000);
 }
-// Página de conquistas da comunidade (logada): linhas .achieveRow com
+// Página de conquistas da comunidade: linhas .achieveRow com
 // .achieveTxtHolder (h3 nome, h5 descrição), img de ícone e, quando
 // desbloqueada, .achieveUnlockTime. Ícone travado vem na versão _gray;
 // icon/iconGray são derivados um do outro por esse sufixo quando presente.
+// Tolerante a aspas simples, ordem de atributos e JSON embutido
+// (rgAchievements) de variantes da página.
+function achievementFromParts({ name, description, src, achieved, unlockTime }) {
+  const gray = /_gray(\.[a-z0-9]+)(\?.*)?$/i.test(src || '');
+  return {
+    name, description: description || '', achieved: Boolean(achieved),
+    unlockTime: achieved ? (unlockTime || null) : null,
+    icon: src && !gray ? src : (gray ? src.replace(/_gray(\.[a-z0-9]+)(\?.*)?$/i, '$1$2') : ''),
+    iconGray: gray ? src : (src && !achieved ? src : ''),
+  };
+}
 function parseSteamAchievementsPage(html) {
   const text = String(html || '');
-  const rowRe = /<div[^>]*class="[^"]*\bachieveRow\b[^"]*"[^>]*>/gi;
+  const rowRe = /<div[^>]*class\s*=\s*["'][^"']*\bachieveRow\b[^"']*["'][^>]*>/gi;
   const starts = [];
   let m;
   while ((m = rowRe.exec(text))) starts.push({ index: m.index, tag: m[0] });
@@ -204,24 +228,126 @@ function parseSteamAchievementsPage(html) {
   for (let i = 0; i < starts.length; i++) {
     const chunk = text.slice(starts[i].index,
       i + 1 < starts.length ? starts[i + 1].index : undefined);
-    const name = stripTags((chunk.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i) || [])[1]);
+    const name = stripTags((chunk.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i) || [])[1])
+      || stripTags((chunk.match(/achieveTxt[^>]*>[\s\S]*?<[^>]+>([\s\S]*?)<\//i) || [])[1]);
     if (!name) continue;
     const description = stripTags((chunk.match(/<h5[^>]*>([\s\S]*?)<\/h5>/i) || [])[1]);
-    const img = chunk.match(/<img[^>]*\bsrc="([^"]+)"/i);
+    const img = chunk.match(/<img[^>]*\bsrc\s*=\s*["']([^"']+)["']/i);
     const src = img ? decodeHtml(img[1]) : '';
     const unlockText = (chunk.match(/achieveUnlockTime[^>]*>([\s\S]*?)<\/div>/i) || [])[1] || '';
     const unlockTime = unlockText ? parseUnlockDate(unlockText) : null;
     const achieved = Boolean(unlockText.trim())
-      || /\b(unlocked|achieved)\b/i.test(starts[i].tag);
-    const gray = /_gray(\.[a-z0-9]+)(\?.*)?$/i.test(src);
-    out.push({
-      name, description, achieved,
-      unlockTime: achieved ? unlockTime : null,
-      icon: src && !gray ? src : (gray ? src.replace(/_gray(\.[a-z0-9]+)(\?.*)?$/i, '$1$2') : ''),
-      iconGray: gray ? src : (src && !achieved ? src : ''),
-    });
+      || /\b(unlocked|achieved)\b/i.test(starts[i].tag)
+      || /achieveUnlockTime/i.test(chunk);
+    out.push(achievementFromParts({ name, description, src, achieved, unlockTime }));
+  }
+  if (out.length) return out;
+  // Variante com JSON embutido: var rgAchievements = [...] / g_rgAchievements.
+  const jm = text.match(/(?:rgAchievements|g_rgAchievements|achievementsData)\s*=\s*\[/);
+  if (jm) {
+    const raw = extractJsonArray(text, jm.index + jm[0].length - 1);
+    let list = null;
+    try { list = JSON.parse(raw); } catch { list = null; }
+    if (Array.isArray(list)) {
+      return list.filter(a => a && (a.name || a.displayName || a.title)).map(a =>
+        achievementFromParts({
+          name: String(a.displayName || a.name || a.title),
+          description: String(a.description || a.desc || ''),
+          src: String(a.icon || a.iconUrl || a.icongray || ''),
+          achieved: Boolean(a.achieved ?? a.unlocked ?? a.earned
+            ?? (Number(a.unlockTime || a.unlock_time) > 0)),
+          unlockTime: numOrNull(a.unlockTime ?? a.unlock_time ?? a.earned_time),
+        }));
+    }
   }
   return out;
+}
+// Resumo "X of Y achievements earned" / "X de Y conquistas" do topo da
+// página (alimenta o card mesmo sem lista detalhada).
+function parseSteamAchievementsSummary(html) {
+  const text = stripTags(html);
+  const m = text.match(/(\d+)\s+of\s+(\d+)\s+achievements?\s+earned/i)
+    || text.match(/(\d+)\s+de\s+(\d+)\s+conquistas/i)
+    || text.match(/(?:achievements?|conquistas)\s*(?:progress|progresso)?\s*[:\-]?\s*(\d+)\s*\/\s*(\d+)/i);
+  if (!m) return null;
+  const unlocked = Number(m[1]), total = Number(m[2]);
+  return total > 0 && unlocked <= total ? { unlocked, total } : null;
+}
+const STEAM_ACH_ERRORS = {
+  'login-required': 'A Steam Community pediu login de novo (a sessão da loja e a da Community são separadas). Clique em Conectar Steam e entre na página oficial — nunca pedimos sua senha no app.',
+  'private-profile': 'Seu perfil da Steam está privado, então as conquistas não aparecem sem login na Community. Conecte a Steam de novo ou deixe o perfil público.',
+  'no-achievements': 'Este jogo não tem conquistas na Steam.',
+  'not-found': 'A Steam não achou a página de conquistas deste jogo (ele pode não ter conquistas).',
+  'parse-failed': 'A página de conquistas da Steam veio num formato que não consegui ler. Atualize a biblioteca e tente de novo.',
+};
+// Resultado completo p/ a UI: lista/resumo OU erro claro com código —
+// nunca "—" mudo. Diagnóstico do bug v0.4.4: biblioteca vinha da loja
+// (dynamicstore, logado) mas conquistas são da Community, cuja sessão
+// pode não existir na mesma partição; a página então é login/privado.
+function parseSteamAchievementsResult(html, opts = {}) {
+  const text = String(html || '');
+  const finalUrl = String(opts.finalUrl || opts.url || '');
+  const status = Number(opts.status || 0);
+  const fail = code => ({ list: [], unlocked: null, total: null,
+    summaryOnly: false, errorCode: code, error: STEAM_ACH_ERRORS[code] || code });
+  if (status === 404) return fail('not-found');
+  if (status === 401 || status === 403) return fail('login-required');
+  const isLogin = /\/login(\/|$|\?)/.test(finalUrl)
+    || (/id\s*=\s*["']loginForm["']|sign in to steam|entrar na steam/i.test(text)
+      && !/achieveRow/.test(text));
+  if (isLogin) return fail('login-required');
+  if (/this profile is private|este perfil é privado|profile is private|perfil privado/i.test(text)
+    && !/achieveRow/.test(text)) return fail('private-profile');
+  const list = parseSteamAchievementsPage(text);
+  const summary = parseSteamAchievementsSummary(text);
+  if (list.length) {
+    return { list, unlocked: list.filter(a => a.achieved).length,
+      total: list.length, summaryOnly: false, errorCode: '', error: '' };
+  }
+  if (summary) {
+    return { list: [], unlocked: summary.unlocked, total: summary.total,
+      summaryOnly: true, errorCode: '', error: '' };
+  }
+  if (/no achievements|sem conquistas|não (tem|possui) conquistas|this game has no achievements/i.test(text)) {
+    return fail('no-achievements');
+  }
+  if (/an error was encountered|ocorreu um erro|error processing your request/i.test(text)) {
+    return fail('not-found');
+  }
+  return fail('parse-failed');
+}
+// URLs de conquistas sem chave, em ordem de tentativa. 'profile' funciona
+// sem login se o perfil for público; 'my' exige sessão da Community na
+// MESMA partição do login; 'defs' é só definições (sem desbloqueio).
+function steamAchievementsUrls(steamId, appid) {
+  const id = String(appid || '').trim();
+  if (!/^\d+$/.test(id)) return [];
+  const out = [];
+  if (/^\d{17}$/.test(String(steamId || ''))) {
+    out.push({ kind: 'profile', url: `https://steamcommunity.com/profiles/${steamId}/stats/${id}/achievements/` });
+    out.push({ kind: 'profile', url: `https://steamcommunity.com/profiles/${steamId}/stats/${id}/?tab=achievements` });
+  }
+  out.push({ kind: 'my', url: `https://steamcommunity.com/my/stats/${id}/achievements/` });
+  out.push({ kind: 'my', url: `https://steamcommunity.com/my/stats/${id}/?tab=achievements` });
+  out.push({ kind: 'defs', url: `https://steamcommunity.com/stats/${id}/achievements/` });
+  return out;
+}
+// Login oficial da Community (mesma partição do login da loja) p/ quando
+// o erro for login-required: abre a página oficial, senha nunca no app.
+function steamCommunityLoginUrl() {
+  return 'https://steamcommunity.com/login/home/?goto=';
+}
+// Validade do cache de conquistas: sucesso vale 6h; erro vale 15min
+// (tenta de novo logo, sem martelar a Steam a cada clique).
+function achievementsCacheState(entry, now = Date.now(), opts = {}) {
+  if (!entry) return { fresh: false, stale: true, ageMs: null, reason: 'sem-cache' };
+  const at = entry.at ? new Date(entry.at).getTime() : (entry.atMs || 0);
+  if (!at || Number.isNaN(at)) return { fresh: false, stale: true, ageMs: null, reason: 'sem-data' };
+  const ageMs = Math.max(0, now - at);
+  const ttl = entry.error ? (opts.errorTtlMs || 15 * 60 * 1000)
+    : (opts.ttlMs || 6 * 3600 * 1000);
+  return { fresh: ageMs < ttl, stale: ageMs >= ttl, ageMs,
+    reason: ageMs < ttl ? 'cache-valido' : 'cache-vencido' };
 }
 // steamcommunity.com/profiles/<id>/?xml=1
 function parseSteamProfileXml(xml) {
@@ -266,9 +392,11 @@ function parseEpicToken(json, now = Date.now()) {
 function parseEpicEntitlements(json) {
   const list = Array.isArray(json) ? json : (json && json.entitlements) || [];
   return list.filter(e => e && e.catalogItemId && e.namespace && e.namespace !== 'ue'
-    && (!e.entitlementType || e.entitlementType === 'EXECUTABLE')).map(e => ({
+    && (!e.entitlementType || /^(EXECUTABLE|DLC)$/i.test(e.entitlementType))).map(e => ({
     namespace: String(e.namespace), catalogItemId: String(e.catalogItemId),
     appName: String(e.appName || ''), entitlementName: String(e.entitlementName || ''),
+    entitlementType: String(e.entitlementType || ''),
+    isDlc: /^DLC$/i.test(String(e.entitlementType || '')),
   }));
 }
 function pickImage(images, types) {
@@ -284,13 +412,19 @@ function parseEpicCatalog(json) {
   for (const [id, item] of Object.entries(json || {})) {
     if (!item || typeof item !== 'object') continue;
     const cats = (item.categories || []).map(c => String(c.path || ''));
-    const isGame = !cats.length || (cats.some(c => c.startsWith('games'))
-      && !cats.some(c => /^(addons|dlc)/.test(c)));
+    const isDlc = cats.some(c => /^(addons|dlc)/.test(c));
+    const isGame = !isDlc && (!cats.length || cats.some(c => c.startsWith('games')));
     const rel = (item.releaseInfo || []).find(r => (r.platform || []).includes('Windows'))
       || (item.releaseInfo || [])[0] || {};
+    const mainGame = item.mainGameItem && typeof item.mainGameItem === 'object'
+      ? item.mainGameItem : {};
     out[id] = {
       name: String(item.title || ''), namespace: String(item.namespace || ''),
-      appName: String(rel.appId || ''), isGame,
+      appName: String(rel.appId || ''), isGame, isDlc,
+      type: isDlc ? 'dlc' : '',
+      parentCatalogItemId: String(mainGame.id || ''),
+      parentNamespace: String(mainGame.namespace || ''),
+      icon: pickImage(item.keyImages, ['Thumbnail', 'DieselGameBoxTall', 'OfferImageTall']),
       cover: pickImage(item.keyImages, ['DieselGameBoxTall', 'OfferImageTall', 'Thumbnail']),
       header: pickImage(item.keyImages, ['DieselGameBox', 'OfferImageWide', 'Featured']),
       hero: pickImage(item.keyImages, ['DieselStoreFrontWide', 'OfferImageWide', 'DieselGameBox', 'Featured']),
@@ -303,7 +437,10 @@ function epicAccountGames(entitlements, catalog) {
   const byKey = new Map();
   for (const e of entitlements) {
     const meta = catalog[e.catalogItemId];
-    if (meta && !meta.isGame) continue;
+    const isDlc = Boolean(e.isDlc || (meta && meta.isDlc));
+    // Não-jogo que não é DLC (asset etc.) continua fora; DLC entra
+    // marcado p/ groupDlcs tirar da grade e anexar ao base.
+    if (meta && !meta.isGame && !isDlc) continue;
     const appName = (meta && meta.appName) || e.appName;
     const name = (meta && meta.name) || prettifyAppName(e.entitlementName || appName);
     if (!name || !appName) continue;
@@ -311,12 +448,19 @@ function epicAccountGames(entitlements, catalog) {
     if (byKey.has(id)) continue;
     byKey.set(id, {
       id, source: 'epic', appid: appName, name, installed: false,
+      type: isDlc ? 'dlc' : '', isDlc,
+      parentAppid: '', parentCatalogItemId: (meta && meta.parentCatalogItemId) || '',
       namespace: e.namespace, catalogItemId: e.catalogItemId,
       installLocation: '', executable: '', launchUri: '', accountPlaytimeMinutes: null,
       lastPlayedUnix: null, sizeBytes: null,
       cover: (meta && meta.cover) || '', header: (meta && meta.header) || '',
       hero: (meta && meta.hero) || '', capsule: (meta && meta.header) || '',
-      logo: (meta && meta.logo) || '',
+      logo: (meta && meta.logo) || '', icon: (meta && meta.icon) || '',
+      coverCandidates: meta && meta.cover ? [meta.cover] : [],
+      heroCandidates: meta && meta.hero ? [meta.hero] : [],
+      headerCandidates: meta && meta.header ? [meta.header] : [],
+      logoCandidates: meta && meta.logo ? [meta.logo] : [],
+      iconCandidates: meta && meta.icon ? [meta.icon] : [],
     });
   }
   return [...byKey.values()];
@@ -325,7 +469,9 @@ module.exports = {
   parseLoginUsers, steamOpenIdUrl, STEAM_RETURN, steamIdFromClaimedId, parseOpenIdReturn,
   parseOwnedGames, parsePlayerSummary,
   parseDynamicStoreUserdata, parseSteamGamesPage, steamAccountGames,
-  parseSteamAchievementsPage, parseSteamProfileXml,
+  parseSteamAchievementsPage, parseSteamAchievementsSummary,
+  parseSteamAchievementsResult, steamAchievementsUrls,
+  steamCommunityLoginUrl, achievementsCacheState, parseSteamProfileXml,
   EPIC_CLIENT_ID, EPIC_CLIENT_SECRET, EPIC_UA, EPIC_TOKEN_URL, epicLoginUrl,
   extractEpicCode, parseEpicToken, parseEpicEntitlements, parseEpicCatalog, epicAccountGames,
 };
