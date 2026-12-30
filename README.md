@@ -1,23 +1,26 @@
 # Lume Launcher — launcher global de jogos para Windows
 
-Launcher do Erik (v0.2.0, agora com **atualização automática**): visual estilo PS5, jogos lado a lado com animação ao passar o mouse/selecionar, fundo dinâmico com a arte do jogo, Steam + Epic + jogos manuais, afazeres por jogo, registro de sessões/tempo, overlay de FPS no **F9** e resumo de FPS da última sessão com dicas de desempenho.
+Launcher do Erik (v0.3.0, com **atualização automática** própria): visual estilo PS5, jogos lado a lado com animação ao passar o mouse/selecionar, fundo dinâmico com a arte do jogo, Steam + Epic + jogos manuais, afazeres por jogo, registro de sessões/tempo, overlay de FPS no **F9** e resumo de FPS da última sessão com dicas de desempenho.
 
 Tudo fica **só no seu PC**: sem conta, sem telemetria, sem notificações. Os dados (favoritos, afazeres, sessões, configurações) são salvos em JSON na pasta de dados do app (`%APPDATA%\lume-game-launcher\lume-launcher-data.json`).
 
 ## Como instalar (Windows 11)
 
-1. Na página de releases do repositório (github.com/Erikkkkjk/lume-launcher/releases), baixe o instalador **`Lume-Launcher-Setup-<versão>.exe`** da versão mais recente.
-2. Abra o instalador e siga os passos (dá para escolher a pasta; ele cria atalho na área de trabalho e no menu Iniciar). Instala só para o seu usuário, sem pedir administrador.
-3. **Aviso do SmartScreen:** como o instalador não tem assinatura digital de empresa, o Windows pode mostrar “O Windows protegeu seu PC”. Clique em **Mais informações → Executar assim mesmo**. Isso é esperado para apps pessoais sem certificado pago — e pode aparecer de novo na primeira atualização.
-4. A versão portátil antiga (ZIP) continua funcionando, mas **não se atualiza sozinha**. Para receber atualizações automáticas, use o instalador.
+1. Baixe o **`Lume-Launcher-Windows-x64.zip`**, extraia a pasta inteira para onde quiser (ex.: Documentos ou Área de Trabalho) e abra o **`Lume Launcher.exe`** dentro dela. Não precisa instalar nada.
+2. **Aviso do SmartScreen:** como o executável não tem assinatura digital de empresa, o Windows pode mostrar “O Windows protegeu seu PC” na primeira abertura. Clique em **Mais informações → Executar assim mesmo**. Isso é esperado para apps pessoais sem certificado pago.
+3. Mantenha a pasta do launcher num lugar onde seu usuário pode gravar arquivos (não coloque em `C:\Program Files`), porque a atualização automática troca um arquivo dentro dela.
 
 ## Atualização automática
 
-- Ao abrir, o launcher verifica se há versão nova no **GitHub Releases** deste repositório e, se houver, **baixa em segundo plano** — só a parte que mudou, quando possível.
-- Quando o download termina, aparece um aviso no topo: **“Atualização baixada”** com o botão **Atualizar e reiniciar**. Um clique e ele instala e reabre já na versão nova. Se você fechar o launcher sem clicar, a atualização é instalada ao sair.
+O atualizador é próprio e leve — **não depende de instalador nem de GitHub Releases**:
+
+- Ao abrir, o launcher lê um manifesto pequeno (`update.json`) no repositório público do projeto. Se houver versão nova, ele baixa só o pacote do app (`app.asar`, poucos KB, publicado como texto em `updates/app.asar.b64`) — nada de baixar o ZIP inteiro de novo.
+- Antes de oferecer qualquer coisa, ele **confere o SHA-256** do pacote baixado com o do manifesto. Se não conferir, o pacote é descartado e nada é aplicado.
+- Com o pacote conferido, aparece um aviso no topo com o botão **Atualizar e reiniciar**. Ao clicar, o launcher fecha, um processo auxiliar troca o `resources\app.asar` (guardando backup `app.asar.bak`, restaurado se algo falhar) e reabre já na versão nova.
 - Seus dados (favoritos, afazeres, sessões, configurações) ficam fora da pasta do programa e **não são apagados** nas atualizações.
 - Em ⚙ Configurações dá para ver a **versão atual** e tocar em **Verificar atualizações** a qualquer momento.
-- Sem internet ou com erro de rede, nada trava: o launcher abre normalmente e tenta de novo na próxima abertura.
+- Sem internet ou com erro de rede, nada trava: o launcher abre normalmente, mostra um aviso discreto nas configurações e tenta de novo na próxima abertura.
+- A atualização leve só troca o código do app. Se uma versão futura mudar o runtime (Electron) ou arquivos auxiliares, o manifesto pode exigir baixar o pacote completo de novo — o launcher avisa nesse caso.
 
 ## Como funciona
 
@@ -53,14 +56,14 @@ Recomendações para o overlay aparecer e medir bem:
 
 ## Stack escolhida e por quê
 
-**Electron 35 + electron-builder** (instalador NSIS x64) + **electron-updater** (atualização pelo GitHub Releases). A v0.1.0 foi uma pasta portátil via @electron/packager; esse script continua no projeto como alternativa.
+**Electron 35 + @electron/packager** (pasta portátil Windows x64) + **atualizador próprio** (manifesto `update.json` + `app.asar` em base64 no repositório, com conferência de SHA-256). A configuração do electron-builder e o workflow do GitHub Actions continuam no projeto como alternativa, mas a atualização não depende mais deles — as execuções do Actions ficaram presas na fila na conta nova, então o caminho leve e direto venceu.
 
 - Neste ambiente havia Node.js, mas **não** havia .NET SDK nem Rust/cargo instalados. WPF com `EnableWindowsTargeting` e Tauri com `cargo-xwin` exigiriam instalar toolchains pesados e ainda assim têm atritos de cross-compile (WPF/WinUI e WebView2 no Tauri).
 - Electron empacota o executável Windows de forma confiável a partir do Linux, e a interface PS5 (animações, blur, cards) é natural em HTML/CSS.
 - O preço é o tamanho: a pasta tem ~286 MB (runtime do Chromium). Para um launcher pessoal, é aceitável nesta v1; migrar para Tauri depois é um caminho de otimização.
-- O instalador NSIS não é assinado (sem certificado pago), por isso o SmartScreen avisa. O build oficial roda no GitHub Actions (Windows), porque a integração daqui só envia arquivos de texto ao repositório — binários (instalador, ícone .ico, PresentMon.exe) são gerados/baixados no próprio workflow.
+- O executável não é assinado (sem certificado pago), por isso o SmartScreen avisa. O pacote é gerado a partir do Linux com o @electron/packager; como a integração daqui só envia arquivos de texto ao repositório, a atualização viaja como `app.asar` em base64 (texto), e o ZIP completo é entregue direto ao Erik quando necessário.
 
-## Limitações conhecidas (v0.2.0)
+## Limitações conhecidas (v0.3.0)
 
 - Não foi testado em um Windows real pelo desenvolvedor (ambiente de build é Linux): detecção, F9 global, PresentMon e abertura via URIs precisam da sua validação no PC. Relate o que acontecer que ajustamos.
 - Capas da Epic/manuais são placeholders (sem arte automática ainda).
@@ -88,11 +91,11 @@ npm run dist:win  # instalador NSIS em release\ (sem publicar)
 
 `npm run dist:win` antes gera o ícone (`scripts/prepare-icon.js`, a partir de `build/icon.ico.b64`) e garante o PresentMon (`scripts/prepare-presentmon.js`, baixa o binário oficial 2.6.1 da Intel e confere o SHA-256 `809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a`). O script antigo `npm run package:win` (pasta portátil em `dist\`) continua disponível.
 
-### Publicar uma versão nova (fluxo de release)
+### Publicar uma versão nova (fluxo de atualização)
 
-1. Suba a versão no `package.json` (ex.: `0.2.0` → `0.3.0`) — e no `package-lock.json`, via `npm install --package-lock-only`.
-2. Envie o código para a branch `main` do repositório `Erikkkkjk/lume-launcher`.
-3. O GitHub Actions (`.github/workflows/release.yml`) roda no Windows: instala dependências, roda os testes, gera ícone/PresentMon e publica com `electron-builder --publish always` a release `v<versão>` com instalador, `latest.yml` e blockmap.
-4. Quem já tem o launcher instalado recebe a atualização automaticamente na próxima abertura.
+1. Suba a versão no `package.json` (ex.: `0.3.0` → `0.4.0`) — e no `package-lock.json`, via `npm install --package-lock-only`.
+2. Rode os testes (`npm test`) e reempacote a pasta portátil (`npm run package:win`).
+3. Gere `updates/app.asar.b64` a partir do `resources/app.asar` do pacote (base64 quebrado em linhas) e atualize o `update.json` na raiz: `version` nova, `notes` curtas em pt-BR, `asarUrl` apontando para o `updates/app.asar.b64` no repositório e `sha256` do `app.asar` binário. Confira que o base64 decodifica para um arquivo com o mesmo SHA-256.
+4. Envie ao repositório os arquivos alterados, incluindo `update.json` e `updates/app.asar.b64`. Quem já tem o launcher recebe a atualização na próxima abertura (ou pelo botão **Verificar atualizações**).
 
-Push na `main` **sem** subir a versão não republica nada: o workflow confere se a release daquela versão já existe e pula a publicação. A atualização automática só funciona na versão **instalada** (não em `npm start` nem no ZIP portátil).
+A atualização automática só funciona na versão **empacotada** (não em `npm start`). Se a versão nova exigir runtime/arquivos novos além do código do app, use o campo `minVersion` do manifesto para forçar o download do pacote completo em versões antigas demais.
