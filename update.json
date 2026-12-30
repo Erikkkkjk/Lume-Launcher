@@ -1,8 +1,8 @@
 {
-  "version": "0.4.4",
-  "notes": "Recentes sem quique (só o ícone cresce suave), Biblioteca com clique para jogar/instalar e menu no botão direito, sem barra inferior; configurações sem a seção Biblioteca e overlay (atualizar é na Biblioteca); varredura só nas pastas de jogos (adeus jogos aleatórios); capa do Zenless Zone Zero e de jogos novos da Steam; overlay F9 só durante o jogo, com observador da tecla para abrir dentro do jogo.",
+  "version": "0.4.5",
+  "notes": "Sessão que acha o jogo de verdade (Zenless Zone Zero incluso): horas contando desde o clique e FPS com motivo exato quando não mede; overlay F9 abre/fecha dentro do jogo focado; jogos do Hydra no disco C: encontrados na varredura; capa e ícone do ZZZ e de quem faltava; conquistas da Steam e dos jogos de fora/Hydra; DLC não aparece mais como jogo separado; Recentes com vizinhos abrindo espaço e seleção independente por aba.",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "936be7cf329948a9e0211d88a26478e357a3e79462109a1dfdb02ddafedce288",
+  "sha256": "7c84c7ee9e19b2adafbf4df85fee158057b21237aac7fcf1904fb08236ef416e",
   "encoding": "gzip",
   "minVersion": "0.4.1"
 }
