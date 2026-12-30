@@ -1,6 +1,6 @@
 # Lume Launcher — launcher global de jogos para Windows
 
-Launcher do Erik (v0.3.1, com **atualização automática** própria): visual estilo PS5 — home de Recentes com fileira de ícones que expandem e banner do jogo em tela cheia nítido, Biblioteca em grade de capas —, Steam + Epic + jogos de fora das lojas, afazeres por jogo, registro de sessões/tempo, overlay de FPS no **F9** e resumo de FPS da última sessão com dicas de desempenho.
+Launcher do Erik (v0.3.2, com **atualização automática** própria): visual estilo PS5 — home de Recentes com fileira de ícones que expandem e banner do jogo em tela cheia nítido, Biblioteca em grade de capas —, Steam + Epic + jogos de fora das lojas, afazeres por jogo, registro de sessões/tempo, overlay de FPS no **F9** e resumo de FPS da última sessão com dicas de desempenho.
 
 Tudo fica **só no seu PC**: sem conta, sem telemetria, sem notificações. Os dados (favoritos, afazeres, sessões, configurações) são salvos em JSON na pasta de dados do app (`%APPDATA%\lume-game-launcher\lume-launcher-data.json`).
 
@@ -20,6 +20,7 @@ O atualizador é próprio e leve — **não depende de instalador nem de GitHub 
 - Seus dados (favoritos, afazeres, sessões, configurações) ficam fora da pasta do programa e **não são apagados** nas atualizações.
 - Em ⚙ Configurações dá para ver a **versão atual** e tocar em **Verificar atualizações** a qualquer momento.
 - Sem internet ou com erro de rede, nada trava: o launcher abre normalmente, mostra um aviso discreto nas configurações e tenta de novo na próxima abertura.
+- O download usa a rede do Chromium (a mesma que carrega as capas), com três espelhos do repositório (GitHub raw, jsDelivr e API do GitHub) — se um endereço estiver barrado no firewall/antivírus, o próximo é tentado. Se tudo falhar, o aviso nas configurações mostra um **código curto do erro** (ex.: `HTTP 404`, `ETIMEDOUT`) para facilitar o diagnóstico.
 - A atualização leve só troca o código do app. Se uma versão futura mudar o runtime (Electron) ou arquivos auxiliares, o manifesto pode exigir baixar o pacote completo de novo — o launcher avisa nesse caso.
 
 ## Como funciona
@@ -63,7 +64,7 @@ Recomendações para o overlay aparecer e medir bem:
 - O preço é o tamanho: a pasta tem ~286 MB (runtime do Chromium). Para um launcher pessoal, é aceitável nesta v1; migrar para Tauri depois é um caminho de otimização.
 - O executável não é assinado (sem certificado pago), por isso o SmartScreen avisa. O pacote é gerado a partir do Linux com o @electron/packager; como a integração daqui só envia arquivos de texto ao repositório, a atualização viaja como `app.asar` em base64 (texto), e o ZIP completo é entregue direto ao Erik quando necessário.
 
-## Limitações conhecidas (v0.3.1)
+## Limitações conhecidas (v0.3.2)
 
 - Não foi testado em um Windows real pelo desenvolvedor (ambiente de build é Linux): detecção, F9 global, PresentMon e abertura via URIs precisam da sua validação no PC. Relate o que acontecer que ajustamos.
 - Capas da Epic/fora das lojas são placeholders (sem arte automática ainda).
