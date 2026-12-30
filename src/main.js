@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, globalShortcut, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, globalShortcut, screen, net } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
@@ -27,9 +27,14 @@ function notify() { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.s
 // então oferece "Atualizar e reiniciar". A troca do resources/app.asar é
 // feita por um script auxiliar desacoplado que espera o app fechar, faz
 // backup (.bak), substitui, relança o app e restaura o backup se falhar.
-// Só no app empacotado; em dev (npm start) nada é verificado. Erros de
-// rede são silenciosos: só log + estado discreto nas configurações.
-const { UPDATE_MANIFEST_URL, validateManifest, evaluateManifest, verifySha256 } = require('./lib/updater');
+// Só no app empacotado; em dev (npm start) nada é verificado. O download
+// usa a pilha de rede do Chromium (net.fetch) com reserva no fetch do
+// Node e três espelhos (raw, jsDelivr, API do GitHub). Erros mostram um
+// código curto nas configurações para facilitar o diagnóstico.
+const {
+  manifestMirrorUrls, packageMirrorUrls, describeUpdateError, updateError,
+  validateManifest, evaluateManifest, verifySha256,
+} = require('./lib/updater');
 let updateState = {
   status: app.isPackaged ? 'idle' : 'dev', // idle|checking|available|downloading|downloaded|not-available|error|dev
   currentVersion: app.getVersion(),
@@ -44,23 +49,67 @@ function setUpdateState(patch) {
   if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('update:status', updateState);
   return updateState;
 }
-function updateErrorState() {
+function updateErrorState(err) {
+  const code = err ? describeUpdateError(err) : null;
   return setUpdateState({ status: 'error', percent: null,
-    message: 'Não foi possível verificar atualizações agora. Tente de novo mais tarde.' });
+    message: 'Não foi possível verificar atualizações agora. Tente de novo mais tarde.'
+      + (code ? ` (código: ${code})` : '') });
 }
-async function fetchText(url) {
-  // Cache-bust: o raw do GitHub pode servir cópia em cache por alguns minutos.
+// Download pela pilha de rede do Chromium (net.fetch) primeiro: na
+// máquina do Erik o fetch global do Node falhava sempre (provável
+// firewall/antivírus no exe não assinado), enquanto as capas carregavam
+// no renderer. Se o net falhar, tenta o fetch global como reserva.
+async function fetchTextOnce(fetchFn, url, headers) {
+  // Cache-bust: raw/jsDelivr podem servir cópia em cache por minutos.
   const sep = url.includes('?') ? '&' : '?';
-  const res = await fetch(`${url}${sep}t=${Date.now()}`, { signal: AbortSignal.timeout(20000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const res = await fetchFn(`${url}${sep}t=${Date.now()}`, {
+    signal: AbortSignal.timeout(12000),
+    headers: { 'User-Agent': `Lume-Launcher/${app.getVersion()}`, ...headers },
+  });
+  if (!res.ok) throw updateError(`HTTP ${res.status}`, `HTTP ${res.status} em ${url}`);
   return res.text();
+}
+async function fetchText(url, headers = {}) {
+  const attempts = [];
+  if (net && typeof net.fetch === 'function') {
+    attempts.push(['Chromium', (u, o) => net.fetch(u, o)]);
+  }
+  if (typeof fetch === 'function') attempts.push(['Node', fetch]);
+  let lastErr = null;
+  for (const [stack, fetchFn] of attempts) {
+    try {
+      return await fetchTextOnce(fetchFn, url, headers);
+    } catch (err) {
+      console.log(`[update] ${stack} falhou em ${url}:`, err && err.message,
+        err && err.cause ? `(${err.cause.code || err.cause.message || err.cause})` : '');
+      lastErr = err;
+    }
+  }
+  throw lastErr || updateError('rede', 'nenhuma pilha de rede disponível');
+}
+// Tenta cada espelho em ordem; `accept(texto)` valida/converte e pode
+// lançar para passar ao próximo espelho (ex.: manifesto inválido ou
+// pacote de espelho desatualizado cujo hash não confere).
+async function fetchFromMirrors(mirrors, accept, what) {
+  const failures = [];
+  for (const mirror of mirrors) {
+    try {
+      const text = await fetchText(mirror.url, mirror.headers);
+      return accept(text, mirror);
+    } catch (err) {
+      console.log(`[update] espelho ${mirror.label} (${what}) falhou:`, err && err.message);
+      failures.push(`${mirror.label}: ${describeUpdateError(err)}`);
+    }
+  }
+  throw updateError(failures.join(' · '), `todos os espelhos falharam (${what}): ${failures.join(' · ')}`);
 }
 async function checkForUpdates() {
   if (!app.isPackaged) return setUpdateState({ status: 'dev' });
   if (['checking', 'downloading', 'downloaded'].includes(updateState.status)) return updateState;
   setUpdateState({ status: 'checking', message: 'Verificando atualizações…' });
   try {
-    const manifest = validateManifest(JSON.parse(await fetchText(UPDATE_MANIFEST_URL)));
+    const manifest = await fetchFromMirrors(manifestMirrorUrls(),
+      text => validateManifest(JSON.parse(text)), 'manifesto');
     const verdict = evaluateManifest(app.getVersion(), manifest);
     if (verdict === 'none') {
       return setUpdateState({ status: 'not-available', availableVersion: null, percent: null, notes: '',
@@ -73,13 +122,15 @@ async function checkForUpdates() {
     setUpdateState({ status: 'available', availableVersion: manifest.version, percent: 0, notes: manifest.notes,
       message: `Atualização disponível: versão ${manifest.version}. Baixando…` });
     setUpdateState({ status: 'downloading', percent: 50, message: 'Baixando atualização…' });
-    const b64 = (await fetchText(manifest.asarUrl)).replace(/\s+/g, '');
-    const asar = Buffer.from(b64, 'base64');
-    // Nunca aplicar sem o hash conferido.
-    if (!asar.length || !verifySha256(asar, manifest.sha256)) {
-      console.log('[update] pacote baixado não confere com o SHA-256 do manifesto; descartado.');
-      return updateErrorState();
-    }
+    // Nunca aplicar sem o hash conferido; espelho com pacote velho ou
+    // adulterado é descartado e o próximo espelho é tentado.
+    const asar = await fetchFromMirrors(packageMirrorUrls(manifest.asarUrl), text => {
+      const buf = Buffer.from(text.replace(/\s+/g, ''), 'base64');
+      if (!buf.length || !verifySha256(buf, manifest.sha256)) {
+        throw updateError('hash não confere', 'pacote baixado não confere com o SHA-256 do manifesto');
+      }
+      return buf;
+    }, 'pacote');
     const dir = path.join(app.getPath('userData'), 'updates');
     fs.mkdirSync(dir, { recursive: true });
     const asarPath = path.join(dir, `app-${manifest.version}.asar`);
@@ -90,7 +141,7 @@ async function checkForUpdates() {
       message: `Atualização baixada: versão ${manifest.version} pronta para instalar.${manifest.notes ? ` ${manifest.notes}` : ''}` });
   } catch (err) {
     console.log('[update] verificação falhou:', err && err.message);
-    return updateErrorState();
+    return updateErrorState(err);
   }
 }
 // Script auxiliar (PowerShell) que espera este processo fechar, troca o
@@ -108,11 +159,11 @@ function applyPendingUpdate() {
     if (!verifySha256(fs.readFileSync(pendingUpdate.asarPath), pendingUpdate.sha256)) {
       console.log('[update] hash não confere na aplicação; atualização descartada.');
       pendingUpdate = null;
-      return updateErrorState();
+      return updateErrorState(updateError('hash não confere'));
     }
   } catch (err) {
     console.log('[update] não foi possível reler o pacote baixado:', err && err.message);
-    return updateErrorState();
+    return updateErrorState(err);
   }
   const dir = path.join(app.getPath('userData'), 'updates');
   const scriptPath = path.join(dir, 'apply-update.ps1');
@@ -151,7 +202,7 @@ function applyPendingUpdate() {
     child.unref();
   } catch (err) {
     console.log('[update] não foi possível iniciar o aplicador:', err && err.message);
-    return updateErrorState();
+    return updateErrorState(err);
   }
   const result = setUpdateState({ message: 'Instalando a atualização e reiniciando…' });
   setTimeout(() => app.quit(), 300);
