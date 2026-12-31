@@ -153,8 +153,14 @@ function canOpenOverlay(session) {
   if (state === 'ended' || state === 'notfound' || state === 'finishing' || state === 'replaced') return false;
   return true;
 }
-const isSessionActiveForOverlay = canOpenOverlay;
 const shouldRunF9Watcher = canOpenOverlay;
+// Overlay abre sozinho UMA vez por sessão, quando o processo do jogo
+// confirma; depois quem manda é o F9 — fechar no F9 não faz o poll
+// reabrir (a flag fica marcada na sessão até ela acabar).
+function shouldAutoShowOverlay(session, confirmed) {
+  return Boolean(session && confirmed && !session.overlayShownOnce
+    && canOpenOverlay(session));
+}
 
 // Decisão completa de um evento de F9, na ordem certa: primeiro a trava
 // de sessão (aperto sem sessão NÃO consome o gate, então não bloqueia o
@@ -408,8 +414,8 @@ module.exports = {
   createF9LineBuffer,
   createF9ToggleGate,
   canOpenOverlay,
-  isSessionActiveForOverlay,
   shouldRunF9Watcher,
+  shouldAutoShowOverlay,
   decideF9Toggle,
   classifyF9WatcherFailure,
   createF9WatcherSupervisor,
