@@ -1,0 +1,16 @@
+{"data":{"Catalog":{"searchStore":{"elements":[
+ {"title":"Hades","id":"abc123","namespace":"min","offerType":"BASE_GAME","productSlug":"hades",
+  "categories":[{"path":"games"},{"path":"games/edition/base"}],
+  "keyImages":[
+   {"type":"DieselGameBoxTall","url":"https://cdn1.epicgames.com/hades-tall-1200x1600.jpg"},
+   {"type":"Thumbnail","url":"https://cdn1.epicgames.com/hades-thumb-400x400.jpg"},
+   {"type":"DieselStoreFrontWide","url":"https://cdn1.epicgames.com/hades-wide-1920x1080.jpg"},
+   {"type":"DieselGameBox","url":"https://cdn1.epicgames.com/hades-box-616x353.jpg"},
+   {"type":"DieselGameBoxLogo","url":"https://cdn1.epicgames.com/hades-logo-800x300.png"}]},
+ {"title":"Hades","id":"dlc999","namespace":"min","offerType":"ADD_ON",
+  "categories":[{"path":"addons"}],
+  "keyImages":[{"type":"DieselGameBoxTall","url":"https://cdn1.epicgames.com/hades-dlc-tall.jpg"}]},
+ {"title":"Hades II","id":"def456","namespace":"min","offerType":"BASE_GAME",
+  "categories":[{"path":"games"}],
+  "keyImages":[{"type":"DieselGameBoxTall","url":"https://cdn1.epicgames.com/hades2-tall.jpg"}]}
+]}}}}
