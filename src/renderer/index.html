@@ -50,6 +50,7 @@
     <span id="syncNotice" class="notice syncNotice" hidden>Sincronizando sua conta… os jogos dela aparecem aqui assim que chegarem.</span>
     <span class="spacer"></span>
     <span class="muted small toolbarHint">Clique abre o jogo · botão direito abre opções</span>
+    <button id="addFolderBtn" title="Adicionar uma pasta de jogos para o launcher varrer sempre (ex.: a pasta dos jogos do Hydra)">+ Pasta de jogos</button>
     <button id="rescanBtn" class="primary" title="Procurar jogos instalados e sincronizar suas contas">↻ Atualizar</button>
   </div>
   <div id="grid" role="listbox" aria-label="Biblioteca de jogos"></div>
@@ -75,6 +76,13 @@
     <p class="muted small">Conecte para ver sua biblioteca inteira (inclusive jogos não instalados), horas da conta e conquistas. É só clicar em Conectar e fazer login na <strong>página oficial</strong> da Steam ou da Epic — <strong>nunca informe sua senha no launcher</strong> e nenhum campo técnico por aqui.</p>
     <div id="steamAccount" class="accountCard"></div>
     <div id="epicAccount" class="accountCard"></div>
+    <hr>
+    <h3 class="setTitle">Pastas de jogos</h3>
+    <p class="muted small">O launcher procura jogos sozinho nos discos e na pasta do Hydra. Se algum jogo de fora das lojas não aparecer, adicione aqui a pasta onde ele está — ela fica salva e é varrida em toda atualização da biblioteca.</p>
+    <div id="gameFoldersList"></div>
+    <div class="modalActions">
+      <button id="addFolderSettingsBtn">Adicionar pasta de jogos</button>
+    </div>
     <hr>
     <p><strong>Atualizações</strong><br>
       Versão atual: <span id="appVersion">…</span><br>
