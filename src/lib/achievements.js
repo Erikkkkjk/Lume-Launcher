@@ -3,6 +3,7 @@
 // e similares (INI). Parsers tolerantes: formato varia por emulador/versão.
 const fs = require('fs');
 const path = require('path');
+const { decodeHtmlEntities, stripHtmlTags } = require('./text');
 
 const truthy = v => v === true || v === 1 || /^(1|true|yes)$/i.test(String(v).trim());
 function normEntry(apiName, achieved, unlockTime, extra = {}) {
@@ -384,14 +385,6 @@ function readHydraAchievements(env, appid, fsImpl = fs, opts = {}) {
     reason: list.length ? ''
       : 'O Hydra não tem conquistas guardadas para este jogo no AppData dele (ou o banco dele está comprimido).' };
 }
-function discoverHydraAchievementAppIds(env = {}, fsImpl = fs, opts = {}) {
-  const { byAppid, files } = scanHydraAchievements(env, fsImpl, opts);
-  const out = {};
-  for (const id of Object.keys(byAppid)) out[id] = files;
-  return out;
-}
-// Arquivos de conquista dentro da pasta do jogo (raso, até 2 níveis):
-// pega layouts que a lista fixa de candidateFiles não prevê.
 function installDirAchievementFiles(installLocation, fsImpl = fs) {
   if (!installLocation) return [];
   const out = [];
@@ -460,18 +453,6 @@ function readLocalAchievements(env, appid, installLocation, fsImpl = fs, opts = 
 // o arquivo local do emulador/Hydra só diz quais foram desbloqueadas.
 // Parser puro + fetch injetável (fetchFn) p/ testar sem rede e p/ o
 // main plugar o fetch dele (fetchJson/httpFetch/sessão).
-function decodeHtmlEntities(s) {
-  return String(s || '')
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
-    .replace(/&quot;/gi, '"').replace(/&#0?39;|&apos;/gi, "'")
-    .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
-    .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&');
-}
-function stripHtmlTags(s) {
-  return decodeHtmlEntities(String(s || '').replace(/<[^>]*>/g, ' '))
-    .replace(/\s+/g, ' ').trim();
-}
 // Nome comparável entre apiName do emulador (ACH_FIRST_BLOOD), nome
 // exibido em inglês ("First Blood") e nome localizado: sem acento,
 // CamelCase separado, sem prefixo ACH_/achievement_.
@@ -700,10 +681,9 @@ module.exports = {
   achievementBaseDirs, discoverLocalAchievementAppIds,
   summarizeAchievements, detectAppIdInInstallDir,
   hydraDataDirs, parseHydraAchievementsText, scanHydraAchievements,
-  readHydraAchievements, discoverHydraAchievementAppIds,
+  readHydraAchievements,
   installDirAchievementFiles,
   normalizeAchievementName, parseSteamAchievementSchemaPage,
-  parseSteamAchievementsSchemaPage: parseSteamAchievementSchemaPage,
   steamAchievementSchemaUrls, mergeSchemaWithLocal,
   fetchSteamAchievementSchema, fetchLocalAchievementsWithSchema,
 };
