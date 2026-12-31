@@ -103,16 +103,31 @@ function hasHashedArtUrl(entry) {
     iconUrl: entry.iconUrl || entry.icon,
   }).some(u => /\/steam\/apps\/\d+\/[0-9a-f]{16,}\//i.test(u));
 }
-function artCacheEntry(match, now = Date.now()) {
-  if (!match || !/^\d+$/.test(String(match.appid || ''))) return null;
-  const entry = { v: 2, appid: String(match.appid), name: match.name || '',
-    tinyImage: match.tinyImage || match.tiny_image || '',
-    headerImage: match.headerImage || match.header_image || '',
-    capsuleImage: match.capsuleImage || match.capsule_image || '',
-    capsuleImageV5: match.capsuleImageV5 || match.capsule_imagev5 || '',
-    iconUrl: match.iconUrl || match.icon || '', at: now };
-  entry.complete = hasHashedArtUrl(entry);
-  return entry;
+// Arte COMPROVADA x chute: a cadeia Steam sem hash é só URL chutada da
+// CDN (pode ser 404 em tudo — ZZZ/MoonSweepers na v0.4.6). Comprovada é
+// URL Steam com hash OU capa vinda de fonte não-Steam (epic/epic-cms/
+// gog/web-*/wikipedia). Entrada v3 só com chute Steam NÃO é acerto:
+// retenta a cada atualização, senão o placeholder congela por 30 dias.
+function artEntrySources(entry) {
+  const list = entry && Array.isArray(entry.sources) ? entry.sources
+    : (entry && entry.source ? [entry.source] : []);
+  return list.map(s => String(s || '').toLowerCase()).filter(Boolean);
+}
+function hasNonSteamArtSource(entry) {
+  return artEntrySources(entry).some(s => s !== 'steam');
+}
+const STEAM_HASH_URL = /\/steam\/apps\/\d+\/[0-9a-f]{16,}\//i;
+function hasProvenArt(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  if (hasHashedArtUrl(entry)) return true;
+  const cover = entry.art && Array.isArray(entry.art.cover) ? entry.art.cover : [];
+  // Capa guardada com hash (mesmo sem os campos tiny/header) comprova;
+  // capa de host que não é a CDN Steam também (veio de outra fonte,
+  // mesmo se uma entrada antiga perdeu a lista de fontes).
+  if (cover.some(u => STEAM_HASH_URL.test(String(u || ''))
+    || (/^https:\/\//i.test(String(u || ''))
+      && !/steamstatic\.com/i.test(String(u))))) return true;
+  return cover.length > 0 && hasNonSteamArtSource(entry);
 }
 // Mescla duas entradas do mesmo jogo sem perder URL boa: campo vazio do
 // novo não apaga o antigo; URL com hash vence chute sem hash.
@@ -124,11 +139,17 @@ function mergeArtCacheEntry(prev, next, now = Date.now()) {
     'capsuleImageV5', 'iconUrl', 'source', 'sources', 'art']) {
     if (!out[f] && prev[f]) out[f] = prev[f];
   }
+  // Retry que só achou chute Steam não rebaixa arte comprovada anterior.
+  if (hasProvenArt(prev) && hasArtUrls(prev, 'cover') && !hasProvenArt(next)) {
+    out.art = prev.art; out.sources = prev.sources; out.source = prev.source;
+  }
   out.v = Math.max(prev.v || 2, next.v || 2);
-  // v3 (multi-fonte, lib/art.js): complete = capa+ícone+hero guardados;
-  // v2 continua sendo "tem URL Steam com hash".
-  out.complete = next.complete != null ? Boolean(next.complete)
-    : (hasArtUrls(out) ? Boolean(prev.complete) : hasHashedArtUrl(out));
+  // complete = capa+ícone+hero COMPROVADOS (v3) ou URL com hash (v2);
+  // chute Steam sozinho nunca é complete, mesmo com os 3 tipos na lista.
+  out.complete = hasArtUrls(out)
+    ? Boolean(hasProvenArt(out) && hasArtUrls(out, 'cover')
+      && hasArtUrls(out, 'icon') && hasArtUrls(out, 'hero'))
+    : hasHashedArtUrl(out);
   delete out.missAt; delete out.missExpiresAt; delete out.staleAt; delete out.retryArt;
   return out;
 }
@@ -142,10 +163,13 @@ function mergeArtCacheEntry(prev, next, now = Date.now()) {
 const ART_CACHE_TTL_MS = 30 * 24 * 3600 * 1000;
 // v3 (lib/art.js, multi-fonte): entry.art = {cover:[],icon:[],hero:[],
 // logo:[],header:[]} com as URLs que funcionaram, mesmo sem appid Steam
-// (jogo só na Epic/GOG/web). Acerto v3 com capa vale pelo mesmo TTL de
-// 30 dias; sem capa é incompleto e retenta. Falha v3 traz missExpiresAt
-// curto (6h) — antes disso não martela as fontes de novo; falha antiga
-// sem expiração continua retentando a cada atualização (v0.4.5).
+// (jogo só na Epic/GOG/web). Acerto v3 com capa COMPROVADA (hash Steam
+// ou fonte não-Steam) vale pelo mesmo TTL de 30 dias; sem capa, ou só
+// com chute Steam sem hash, é incompleto e retenta a cada atualização
+// (v0.4.7: era esse o placeholder congelado do ZZZ/MoonSweepers).
+// Falha v3 traz missExpiresAt curto (6h) — antes disso não martela as
+// fontes de novo; falha antiga sem expiração continua retentando a
+// cada atualização (v0.4.5).
 function hasArtUrls(entry, kind) {
   const art = entry && entry.art;
   if (!art || typeof art !== 'object') return false;
@@ -168,6 +192,12 @@ function artCacheState(entry, now = Date.now(), opts = {}) {
     if (!hasArtUrls(entry, 'cover')) {
       return { status: 'incomplete', shouldRetry: true, reason: 'sem-capa' };
     }
+    if (!hasProvenArt(entry)) {
+      // Só chute Steam sem hash: a cadeia pode ser 404 inteira e o
+      // renderer cai no placeholder — retenta, mantendo a reserva.
+      return { status: 'incomplete', shouldRetry: true,
+        reason: 'so-chute-steam-sem-hash' };
+    }
     return { status: 'hit', shouldRetry: false, reason: 'arte-multi-fonte' };
   }
   if (entry.missAt && !/^\d+$/.test(String(entry.appid || ''))) {
@@ -189,9 +219,6 @@ function artCacheState(entry, now = Date.now(), opts = {}) {
     return { status: 'stale', shouldRetry: true, reason: 'cache-vencido' };
   }
   return { status: 'hit', shouldRetry: false, reason: 'arte-com-hash' };
-}
-function steamArtNeedsRetry(entry, now = Date.now()) {
-  return artCacheState(entry, now).shouldRetry;
 }
 // Invalida falhas do cache inteiro no início de uma atualização de
 // biblioteca: miss some; acerto incompleto fica como reserva (appid p/
@@ -240,9 +267,6 @@ function steamArtFromCache(entry) {
       capsuleImageV5: entry.capsuleImageV5 || entry.capsule_imagev5,
       iconUrl: entry.iconUrl || entry.icon }) };
 }
-function steamArtFromSearchMatch(match) {
-  return steamArtFromCache(artCacheEntry(match));
-}
 // appdetails (filters=basic) -> metadados p/ cache/nome/DLC. É daqui que
 // sai a confirmação de DLC (type + fullgame) e as URLs exatas de
 // header/capsule com hash — nunca chute por nome.
@@ -265,6 +289,8 @@ function parseSteamAppDetails(json, appid) {
     iconUrl: String(data.icon || ''),
     dlcAppids: Array.isArray(data.dlc) ? data.dlc.map(String).filter(x => /^\d+$/.test(x)) : [],
     isFree: Boolean(data.is_free),
+    description: String(data.short_description || '').replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ').trim().slice(0, 600),
   };
 }
 function parseLibraryFolders(text) {
@@ -297,7 +323,13 @@ function isSteamTool(appid, name) {
 // alguns jogos têm gravado no manifesto. Precisa buscar o nome real.
 function isUselessSteamName(name, appid) {
   const n = String(name || '').trim();
-  return !n || new RegExp(`^appid[_\\s-]?${appid}$`, 'i').test(n) || /^appid[_\\s-]?\d+$/i.test(n);
+  // Inclui os provisórios de versões antigas ("Jogo Steam 1145360"):
+  // tratá-los como nome real era o que os tornava eternos.
+  return !n || /^\d{3,}$/.test(n) // número cru nunca é nome
+    || new RegExp(`^appid[_\\s-]?${appid}$`, 'i').test(n)
+    || /^appid[_\\s-]?\d+$/i.test(n)
+    || /^jogo (steam|da epic)\b.*\d/i.test(n)
+    || /^buscando nome/i.test(n);
 }
 function parseAppManifest(text, libraryPath) {
   const root = parseKeyValues(text);
@@ -313,9 +345,13 @@ function parseAppManifest(text, libraryPath) {
     id: `steam:${appid}`, source: 'steam', appid, installed: true, accountPlaytimeMinutes: null,
     type: '', isDlc: false, parentAppid: '',
     // Enquanto o nome real não vem da loja, usa a pasta de instalação
-    // (quase sempre é o nome do jogo) em vez de "appid_XXXX".
-    name: needsName ? (installDirName && !isUselessSteamName(installDirName, appid) ? installDirName : `Jogo Steam ${appid}`) : rawName,
-    needsName,
+    // limpa (quase sempre é o nome do jogo); sem pasta útil, provisório
+    // honesto — nunca "appid_XXXX" nem número cru na tela.
+    name: needsName
+      ? (installDirName && !isUselessSteamName(installDirName, appid)
+        ? prettifyAppName(installDirName) : 'Buscando nome…')
+      : rawName,
+    needsName, namePending: needsName,
     installLocation,
     sizeBytes: Number(app.SizeOnDisk || 0) || null,
     lastPlayedUnix: Number(app.LastPlayed || 0) || null,
@@ -438,10 +474,11 @@ function scanEpic(env = process.env, registryValues = {}, fsImpl = fs) {
 }
 module.exports = {
   steamCoverUrls, steamArtCandidates, steamAssetUrls, steamAssetSiblingUrl,
-  artCacheEntry, mergeArtCacheEntry, hasHashedArtUrl, hasArtUrls, artCacheState,
-  steamArtNeedsRetry, invalidateFailedArtCache, createArtRetryTracker,
+  mergeArtCacheEntry, hasHashedArtUrl, hasArtUrls, artCacheState,
+  hasProvenArt, hasNonSteamArtSource,
+  invalidateFailedArtCache, createArtRetryTracker,
   ART_CACHE_TTL_MS, parseSteamAppDetails,
-  steamArtFromCache, steamArtFromSearchMatch, parseLibraryFolders, parseAppManifest, scanSteamLibrary,
+  steamArtFromCache, parseLibraryFolders, parseAppManifest, scanSteamLibrary,
   parseEpicManifest, scanEpicManifests, scanEpic, epicManifestDirs,
   isSteamTool, isUselessSteamName, prettifyAppName,
 };
