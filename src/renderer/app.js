@@ -17,30 +17,67 @@ let gamePageId = null, lastGamePageKey = '', gamePageJustOpened = false;
 let gamePageAchLoadingId = null, gamePageAchError = '';
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// Ícones desenhados (SVG inline, traço currentColor): a interface não
+// usa emoji nenhum — só texto limpo e estes desenhos simples.
+const ICON_PATHS = {
+  play: '<path d="M8 5.2v13.6c0 .8.9 1.3 1.6.9l10.2-6.8c.6-.4.6-1.4 0-1.8L9.6 4.3C8.9 3.9 8 4.4 8 5.2Z" fill="currentColor" stroke="none"/>',
+  download: '<path d="M12 3v11m0 0 4.5-4.5M12 14 7.5 9.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+  star: '<path d="m12 3.6 2.5 5.2 5.7.7-4.2 3.9 1.1 5.6L12 16.3 6.9 19l1.1-5.6L3.8 9.5l5.7-.7L12 3.6Z"/>',
+  starFill: '<path d="m12 3.6 2.5 5.2 5.7.7-4.2 3.9 1.1 5.6L12 16.3 6.9 19l1.1-5.6L3.8 9.5l5.7-.7L12 3.6Z" fill="currentColor" stroke="none"/>',
+  trophy: '<path d="M7 4h10v5a5 5 0 0 1-10 0V4Z"/><path d="M7 5H4.5a2.5 2.5 0 0 0 2.6 4.9M17 5h2.5a2.5 2.5 0 0 1-2.6 4.9M12 14v3m-3.5 3h7M9.5 20l.7-3h3.6l.7 3"/>',
+  lock: '<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5M12 14.5v2"/>',
+  gamepad: '<rect x="2.5" y="7" width="19" height="10.5" rx="5.25"/><path d="M7.5 10.8v3.4M5.8 12.5h3.4"/><circle cx="15.8" cy="11" r=".9" fill="currentColor" stroke="none"/><circle cx="18.2" cy="13.6" r=".9" fill="currentColor" stroke="none"/>',
+  image: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="m4 17 5-4.5 3.5 3L16 12l4 3.6"/>',
+  trash: '<path d="M4 6.5h16M9.5 6.5v-2h5v2m-7.6 0 1 13h8.2l1-13M10 10.5v5.5m4-5.5v5.5"/>',
+  back: '<path d="M19 12H5.5m5.7-6.5L4.8 12l6.4 6.5"/>',
+  warn: '<path d="M12 4 2.8 20h18.4L12 4Zm0 6v4.5m0 2.8v.2"/>',
+};
+const ico = name => `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICON_PATHS[name] || ''}</svg>`;
 const SRC = { steam: 'Steam', epic: 'Epic', manual: 'Fora das lojas', scan: 'Fora das lojas' };
 const sourceName = s => SRC[s] || (window.lumeLibrary?.sourceNames || {})[s] || s;
 const isInstalled = g => g.installed !== false; // legado sem o campo = instalado
 // Conquistas do jogo a partir de qualquer formato que o estado traga:
-// achievementsSummary {unlocked,total}, achievements {unlocked,total,list}
-// ou achievementsUnlocked/achievementsTotal soltos. O total pode ser
-// null (desconhecido): nesse caso NÃO inventamos denominador — a UI
-// mostra só "X desbloqueadas". Lista completa legada sem campo total
-// usa o tamanho da lista como total.
+// achievementsSummary {unlocked,total}, achievements {unlocked,total,list},
+// achievements como array direto, ou achievementsUnlocked/achievementsTotal
+// soltos. O total pode ser null (desconhecido): nesse caso NÃO inventamos
+// denominador — a UI mostra só "X desbloqueadas". Lista legada sem campo
+// total usa o tamanho da lista como total. total === 0 explícito significa
+// "o jogo não tem conquistas" (knownZero), diferente de total desconhecido.
+// Item da lista (campos aceitos): name|displayName|title,
+// description|desc, icon|iconUrl|image, iconGray|iconLocked|lockedIcon|
+// grayIcon, achieved|unlocked|isUnlocked, hidden|isHidden|secret,
+// unlockTime|unlockedAt|unlocktime (epoch s/ms ou ISO), percent|
+// globalPercent|unlockPercent opcional.
+const achAchieved = x => !!(x?.achieved ?? x?.unlocked ?? x?.isUnlocked);
+const achHidden = x => !!(x?.hidden ?? x?.isHidden ?? x?.secret);
+const achName = x => x?.name || x?.displayName || x?.title || '';
+const achDesc = x => x?.description || x?.desc || '';
+const achIcon = x => x?.icon || x?.iconUrl || x?.image || '';
+const achIconGray = x => x?.iconGray || x?.iconLocked || x?.lockedIcon || x?.grayIcon || '';
+const achWhen = x => x?.unlockTime ?? x?.unlockedAt ?? x?.unlocktime ?? x?.dateUnlocked ?? null;
 function achData(g) {
   const s = g.achievementsSummary || {};
-  const a = g.achievements || {};
-  const list = Array.isArray(a.list) ? a.list
+  const a = Array.isArray(g.achievements) ? {} : (g.achievements || {});
+  const list = Array.isArray(g.achievements) ? g.achievements
+    : Array.isArray(a.list) ? a.list
     : Array.isArray(g.achievementsList) ? g.achievementsList : [];
   const num = v => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
   let unlocked = [s.unlocked, a.unlocked, g.achievementsUnlocked]
     .map(num).find(v => v != null);
-  if (unlocked == null && list.length) unlocked = list.filter(x => x.achieved).length;
-  let total = [s.total, a.total, g.achievementsTotal]
-    .map(num).find(v => v != null && v > 0) ?? null;
+  // Lista presente manda na contagem visível; resumo maior indica lista
+  // parcial (só parte chegou) — vale o maior dos dois, sem inventar.
+  if (list.length) unlocked = Math.max(unlocked || 0, list.filter(achAchieved).length);
+  const totalField = [s.total, a.total, g.achievementsTotal]
+    .map(num).find(v => v != null) ?? null;
   const totalFieldPresent = 'total' in s || 'total' in a || g.achievementsTotal !== undefined;
+  let total = totalField != null && totalField > 0 ? totalField : null;
+  const knownZero = totalField === 0 && !list.length;
   if (total == null && !totalFieldPresent && list.length) total = list.length;
-  if (unlocked == null && total == null && !list.length) return null;
-  return { unlocked: Math.max(0, unlocked || 0), total, list };
+  // Itens reais na lista nunca ficam fora do denominador.
+  if (total != null && list.length > total) total = list.length;
+  if (total != null && unlocked != null && unlocked > total) unlocked = total;
+  if (unlocked == null && total == null && !list.length && !knownZero) return null;
+  return { unlocked: Math.max(0, unlocked || 0), total, list, knownZero };
 }
 const achCountText = d => !d ? ''
   : d.total ? `${d.unlocked}/${d.total}`
@@ -102,6 +139,63 @@ function lastPlayedMs(g) {
   const a = g.lastPlayedAt ? new Date(g.lastPlayedAt).getTime() : 0;
   return Math.max(s || 0, u || 0, a || 0);
 }
+// Resumo da última sessão jogada PELO launcher. Contrato esperado do main:
+// game.lastSession = { startedAt, endedAt, durationSec,
+//   fps: { avg, low1, frameMs, samples } | null,
+//   fpsUnavailableReason: string,
+//   achievementsUnlocked: [{ name, icon, unlockedAt }] }
+// Formato legado aceito ao mesmo tempo: game.lastFps = { hasData, avgFps,
+// onePercentLowFps, avgFrameMs, frameCount, stutterCount, tips, error }.
+// Retorna null quando o jogo nunca foi jogado pelo launcher — aí a seção
+// simplesmente não aparece. Campo ausente não vira número inventado.
+function sessionSummary(g) {
+  const ls = g.lastSession && typeof g.lastSession === 'object' ? g.lastSession : null;
+  const f = g.lastFps && typeof g.lastFps === 'object' ? g.lastFps : null;
+  const lsHas = ls && (ls.startedAt || ls.endedAt || ls.durationSec != null ||
+    ls.fps || ls.fpsUnavailableReason || Array.isArray(ls.achievementsUnlocked));
+  const legacyHas = !!(f && (f.hasData || f.error));
+  if (!lsHas && !legacyHas) return null;
+  const pos = v => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
+  let fps = null;
+  if (ls?.fps && pos(ls.fps.avg)) {
+    fps = { avg: Math.round(pos(ls.fps.avg)),
+      low1: pos(ls.fps.low1) ? Math.round(pos(ls.fps.low1)) : null,
+      frameMs: pos(ls.fps.frameMs), samples: pos(ls.fps.samples) };
+  } else if (f?.hasData && pos(f.avgFps)) {
+    fps = { avg: Math.round(pos(f.avgFps)),
+      low1: pos(f.onePercentLowFps) ? Math.round(pos(f.onePercentLowFps)) : null,
+      frameMs: pos(f.avgFrameMs), samples: pos(f.frameCount) };
+  }
+  const startedMs = ls?.startedAt ? new Date(ls.startedAt).getTime() : NaN;
+  const endedMs = ls?.endedAt ? new Date(ls.endedAt).getTime() : NaN;
+  let durationSec = pos(ls?.durationSec) ?? pos(f?.durationSec);
+  if (!durationSec && Number.isFinite(startedMs) && Number.isFinite(endedMs) && endedMs > startedMs) {
+    durationSec = Math.round((endedMs - startedMs) / 1000);
+  }
+  return {
+    fps,
+    fpsReason: !fps
+      ? String(ls?.fpsUnavailableReason || f?.error || '').trim() : '',
+    durationSec,
+    startedMs: Number.isFinite(startedMs) ? startedMs : null,
+    // null = main não informou; array (mesmo vazio) = informação real.
+    achievementsUnlocked: Array.isArray(ls?.achievementsUnlocked)
+      ? ls.achievementsUnlocked : null,
+    stutterCount: Number.isFinite(Number(f?.stutterCount)) && f?.hasData
+      ? Number(f.stutterCount) : null,
+    tips: Array.isArray(f?.tips) ? f.tips.filter(Boolean) : [],
+  };
+}
+function fmtDuration(sec) {
+  if (!sec) return null;
+  sec = Math.round(sec);
+  if (sec < 60) return `${sec} s`;
+  const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+  if (!h) return `${m} min`;
+  return m ? `${h} h ${m} min` : `${h} h`;
+}
+const fmtSessionWhen = ms => !ms ? '' : new Date(ms).toLocaleString('pt-BR',
+  { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 // ---- Ponte com o backend: método nomeado do preload, senão invoke genérico
 // (window.api.invoke / launcher.invoke). Sem nenhum dos dois, avisa sem quebrar.
 async function callApi(names, channel, ...args) {
@@ -131,7 +225,7 @@ function toast(msg) {
 let achTimer = null;
 function achievementToast(d = {}) {
   const t = $('achToast');
-  t.innerHTML = `${d.icon ? `<img src="${esc(d.icon)}" alt="">` : '<span class="atTrophy">🏆</span>'}
+  t.innerHTML = `${d.icon ? `<img src="${esc(d.icon)}" alt="">` : `<span class="atTrophy">${ico('trophy')}</span>`}
     <div><div class="atLabel">Conquista desbloqueada</div>
     <div class="atName">${esc(d.achievementName || d.name || 'Nova conquista')}</div>
     ${d.gameName ? `<div class="atGame">${esc(d.gameName)}</div>` : ''}</div>`;
@@ -287,26 +381,27 @@ function moveTabPill() {
 }
 // Barra de progresso de conquistas: SÓ na página do jogo e no painel
 // lateral dos Recentes (nunca em card/ícone). Total desconhecido (null)
-// vira só "🏆 X desbloqueadas", sem barra nem denominador inventado.
+// vira só "X desbloqueadas", sem barra nem denominador inventado.
 function achBarHtml(g, label, showError = true) {
   const a = achData(g);
+  if (a?.knownZero) return '';
   if (!a) {
     // Sem resumo mas com motivo do backend: diz que está indisponível
     // (motivo completo no title e na seção de conquistas), sem "—" mudo.
     const err = showError ? achError(g) : null;
-    return err ? `<div class="achProg"><span class="achUnavailable" title="${esc(err)}">🏆 Conquistas indisponíveis</span></div>` : '';
+    return err ? `<div class="achProg"><span class="achUnavailable" title="${esc(err)}">${ico('trophy')} Conquistas indisponíveis</span></div>` : '';
   }
   if (!a.total) {
-    return `<div class="achProg"><span class="achCount">🏆 ${achCountText(a)}</span></div>`;
+    return `<div class="achProg"><span class="achCount">${ico('trophy')} ${achCountText(a)}</span></div>`;
   }
   const pct = Math.min(1, a.unlocked / a.total);
-  return `<div class="achProg">${label ? '<span>🏆</span>' : ''}
+  return `<div class="achProg">${label ? `<span class="achProgIco">${ico('trophy')}</span>` : ''}
     <div class="achBar"><i style="width:${pct * 100}%"></i></div>
     <b>${a.unlocked}/${a.total}</b></div>`;
 }
 function primaryLabel(g) {
   if (state.activeGameId === g.id) return 'Sessão em andamento…';
-  return isInstalled(g) ? '▶ Jogar' : '⬇ Instalar';
+  return isInstalled(g) ? `${ico('play')} Jogar` : `${ico('download')} Instalar`;
 }
 // Aviso discreto na Biblioteca enquanto uma conta sincroniza e os jogos
 // dela ainda não chegaram (jogo da conta = não instalado ou com horas da conta).
@@ -404,7 +499,11 @@ function paintSelection(container) {
   if (isRow && idx >= 0) {
     const rowRect = container.getBoundingClientRect();
     const min = rowRect.left + 40;
-    const max = Math.max(min, rowRect.right - 198);
+    // Espelha o clamp de --tile-sel no CSS (custom property não resolve
+    // para px via getComputedStyle).
+    const selW = Math.min(214, Math.max(107,
+      Math.min(innerWidth * 0.11, innerHeight * 0.215)));
+    const max = Math.max(min, rowRect.right - selW - 24);
     anchorLeft = Math.min(Math.max(els[idx].getBoundingClientRect().left, min), max);
   }
   els.forEach((el, i) => {
@@ -478,7 +577,7 @@ function renderHome(list, sel, recentFallback, rebuild, stagger) {
     $('row').innerHTML = list.map((g, i) => `
       <article class="tile ${isInstalled(g) ? '' : 'notInstalled'}" data-id="${esc(g.id)}"
         role="option" aria-selected="false" title="${esc(g.name)}" style="--i:${Math.min(i, 14)}">
-        ${artHtml(g, 'tile')}${g.favorite ? '<span class="fav">★</span>' : ''}
+        ${artHtml(g, 'tile')}${g.favorite ? `<span class="fav" title="Favorito">${ico('starFill')}</span>` : ''}
         ${isInstalled(g) ? '' : '<span class="installBadge">Não instalado</span>'}
       </article>`).join('') || '<p class="notice">Nenhum jogo por aqui ainda.</p>';
     wireCards($('row'), 'home');
@@ -488,7 +587,8 @@ function renderHome(list, sel, recentFallback, rebuild, stagger) {
   if (!sel) { hero.innerHTML = ''; lastHeroKey = ''; renderDetail(null); return; }
   const heroKey = [sel.id, sel.name, sel.logo || '', sel.favorite ? 1 : 0,
     isInstalled(sel) ? 1 : 0, sel.playtimeSeconds || 0, sel.accountPlaytimeMinutes ?? '',
-    sel.sizeBytes || 0, sel.lastFps?.avgFps ?? '', dlcList(sel).length,
+    sel.sizeBytes || 0, JSON.stringify(sel.lastSession || null),
+    sel.lastFps?.avgFps ?? '', dlcList(sel).length,
     state.activeGameId || ''].join('|');
   if (heroKey === lastHeroKey) { renderDetail(sel); return; }
   lastHeroKey = heroKey;
@@ -497,10 +597,10 @@ function renderHome(list, sel, recentFallback, rebuild, stagger) {
     ${sel.logo ? `<img class="logoImg" src="${esc(sel.logo)}" alt="" data-remove-on-error="1">` : ''}
     <h2>${esc(sel.name)}</h2>
     <p class="heroMeta">${sourceName(sel.source)}${isInstalled(sel) ? '' : ' · não instalado'}${sel.sizeBytes ? ` · ${(sel.sizeBytes / 1e9).toFixed(1).replace('.', ',')} GB` : ''}
-      · ${fmtHours(sel.playtimeSeconds)} pelo launcher${accHours ? ` · ${accHours} na conta ${sourceName(sel.source)}` : ''}${sel.lastFps?.hasData ? ` · última sessão ${sel.lastFps.avgFps} FPS` : ''}</p>
+      · ${fmtHours(sel.playtimeSeconds)} pelo launcher${accHours ? ` · ${accHours} na conta ${sourceName(sel.source)}` : ''}${sessionSummary(sel)?.fps ? ` · última sessão ${sessionSummary(sel).fps.avg} FPS` : ''}</p>
     <div class="heroActions">
       <button class="primary" id="heroPlayBtn">${primaryLabel(sel)}</button>
-      <button id="heroFavBtn">${sel.favorite ? '★ Favorito' : '☆ Favoritar'}</button>
+      <button id="heroFavBtn">${sel.favorite ? `${ico('starFill')} Favorito` : `${ico('star')} Favoritar`}</button>
     </div>`;
   if (sel.id !== prevSelectedId) { hero.classList.remove('swap'); void hero.offsetWidth; hero.classList.add('swap'); }
   $('heroPlayBtn').onclick = () => primaryAction(sel.id);
@@ -512,10 +612,10 @@ function renderGrid(list, sel, rebuild, stagger) {
     $('grid').innerHTML = list.map((g, i) => `
       <article class="gcard ${stagger ? 'enter' : ''} ${isInstalled(g) ? '' : 'notInstalled'}" data-id="${esc(g.id)}"
         role="option" aria-selected="false" title="${esc(g.name)}" style="--i:${Math.min(i, 14)}">
-        <div class="cover">${artHtml(g, 'cover')}${g.favorite ? '<span class="fav">★</span>' : ''}
+        <div class="cover">${artHtml(g, 'cover')}${g.favorite ? `<span class="fav" title="Favorito">${ico('starFill')}</span>` : ''}
           ${isInstalled(g) ? '' : '<span class="installBadge">Não instalado</span>'}</div>
         <div class="meta"><div class="name">${esc(g.name)}</div>
-        <div class="sub">${sourceName(g.source)} · ${isInstalled(g) ? `${fmtHours(g.playtimeSeconds)} pelo launcher` : 'não instalado'}${fmtMinutes(g.accountPlaytimeMinutes) ? ` · ${fmtMinutes(g.accountPlaytimeMinutes)} na conta` : ''}${dlcList(g).length ? ` · +${dlcList(g).length} DLC${dlcList(g).length > 1 ? 's' : ''}` : ''}</div>
+        <div class="sub">${sourceName(g.source)} · ${isInstalled(g) ? fmtHours(g.playtimeSeconds) : 'não instalado'}${fmtMinutes(g.accountPlaytimeMinutes) ? ` · ${fmtMinutes(g.accountPlaytimeMinutes)} na conta` : ''}${dlcList(g).length ? ` · +${dlcList(g).length} DLC${dlcList(g).length > 1 ? 's' : ''}` : ''}</div>
         </div>
       </article>`).join('')
       || `<p class="notice">${tab === 'favorite' ? 'Nenhum favorito ainda — aperte F num jogo para favoritar.' : 'Nenhum jogo encontrado com esse filtro.'}</p>`;
@@ -584,18 +684,70 @@ function switchTab(next) {
   hoverSelectPos = { x: -999, y: -999 };
   render();
 }
-function fpsHtml(g) {
-  const f = g.lastFps;
-  if (!f) return '<p class="muted">Ainda sem sessão medida. Abra o jogo pelo launcher, jogue alguns minutos e feche o jogo.</p>';
-  if (!f.hasData) return `<p><strong>Medição indisponível</strong> na última sessão.</p><p class="muted">${esc(f.error || '')}</p>
-    <p class="muted">Dica: rode o launcher como administrador se o PresentMon não capturar, e prefira tela cheia sem bordas para o overlay F9 aparecer.</p>`;
-  return `<div class="stats">
-      <div class="stat"><b>${f.avgFps}</b><span>FPS médio</span></div>
-      <div class="stat"><b>${f.onePercentLowFps}</b><span>1% low</span></div>
-      <div class="stat"><b>${f.avgFrameMs} ms</b><span>quadro médio</span></div>
-    </div>
-    <p class="muted">${f.frameCount.toLocaleString('pt-BR')} quadros medidos · ${f.stutterCount} travadinhas detectadas</p>
-    <ul>${(f.tips || []).map(t => `<li>${esc(t)}</li>`).join('')}</ul>`;
+// "Resumo da última sessão": só existe se o jogo já foi jogado pelo
+// launcher (sessionSummary != null). Mostra o que houver de real — FPS
+// média, 1% low, ms por quadro, tempo da sessão e as conquistas
+// desbloqueadas naquela sessão — sem preencher lacuna com invenção.
+function sessionSummaryHtml(g) {
+  const s = sessionSummary(g);
+  if (!s) return '';
+  const stats = [];
+  if (s.fps) {
+    stats.push(`<div class="stat"><b>${s.fps.avg}</b><span>FPS média</span></div>`);
+    if (s.fps.low1) stats.push(`<div class="stat"><b>${s.fps.low1}</b><span>1% low</span></div>`);
+    if (s.fps.frameMs) stats.push(`<div class="stat"><b>${s.fps.frameMs.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ms</b><span>por quadro</span></div>`);
+  }
+  if (fmtDuration(s.durationSec)) {
+    stats.push(`<div class="stat"><b>${fmtDuration(s.durationSec)}</b><span>tempo da sessão</span></div>`);
+  }
+  const meta = [];
+  if (s.startedMs) meta.push(fmtSessionWhen(s.startedMs));
+  if (s.fps?.samples) meta.push(`${Math.round(s.fps.samples).toLocaleString('pt-BR')} quadros medidos`);
+  if (s.stutterCount != null) meta.push(`${s.stutterCount} ${s.stutterCount === 1 ? 'travadinha detectada' : 'travadinhas detectadas'}`);
+  // Conquistas da sessão: lista real quando houve; texto curto quando o
+  // jogo tem conquistas e nenhuma caiu; silêncio quando o jogo não tem
+  // conquistas (ou não se sabe) — nunca seção vazia.
+  let achPart = '';
+  if (Array.isArray(s.achievementsUnlocked)) {
+    if (s.achievementsUnlocked.length) {
+      achPart = `<p class="sessionAchTitle">Conquistas desbloqueadas nesta sessão</p>
+        <div>${s.achievementsUnlocked.map(x => `
+          <div class="ach unlocked">
+            ${achIcon(x) ? `<img src="${esc(achIcon(x))}" alt="" loading="lazy" data-remove-on-error="1">`
+              : `<span class="achIcoFallback" aria-hidden="true">${ico('trophy')}</span>`}
+            <div><b>${esc(achName(x) || 'Conquista')}</b>
+            ${achWhen(x) && fmtUnlockTime(achWhen(x)) ? `<p class="achWhen">${fmtUnlockTime(achWhen(x))}</p>` : ''}</div>
+          </div>`).join('')}</div>`;
+    } else {
+      const d = achData(g);
+      if (d && !d.knownZero && (d.total > 0 || d.list.length)) {
+        achPart = '<p class="muted small">Nenhuma conquista desbloqueada nesta sessão.</p>';
+      }
+    }
+  }
+  return `${stats.length ? `<div class="stats sessionStats">${stats.join('')}</div>` : ''}
+    ${!s.fps ? `<p><strong>Medição de FPS indisponível</strong> nesta sessão.</p>
+      ${s.fpsReason ? `<p class="muted">${esc(s.fpsReason)}</p>` : ''}` : ''}
+    ${meta.length ? `<p class="muted small">${meta.join(' · ')}</p>` : ''}
+    ${achPart}
+    ${s.tips.length ? `<ul class="sessionTips">${s.tips.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}`;
+}
+// Stat "última sessão" das fileiras de stats: FPS média quando medida,
+// senão o tempo da sessão; sem sessão pelo launcher, nem o stat aparece.
+function lastSessionStatHtml(g) {
+  const s = sessionSummary(g);
+  if (!s) return '';
+  if (s.fps) return `<div class="stat"><b>${s.fps.avg} FPS</b><span>última sessão</span></div>`;
+  if (fmtDuration(s.durationSec)) {
+    return `<div class="stat"><b>${fmtDuration(s.durationSec)}</b><span>última sessão</span></div>`;
+  }
+  return '';
+}
+// Seção completa (painel dos Recentes e página do jogo); vazia quando o
+// jogo nunca foi jogado pelo launcher.
+function sessionSectionHtml(g) {
+  if (!sessionSummary(g)) return '';
+  return `<section class="box sessionBox"><h3>Resumo da última sessão</h3>${sessionSummaryHtml(g)}</section>`;
 }
 async function fetchAchievements(id, btn) {
   const label = btn?.textContent;
@@ -633,16 +785,26 @@ function fmtUnlockTime(v) {
   return new Date(ms).toLocaleDateString('pt-BR',
     { day: '2-digit', month: '2-digit', year: 'numeric' });
 }
+// Item de conquista estilo Steam/Hydra: feita = ícone colorido + data
+// (quando houver); não feita = ícone cinza/apagado (iconGray se vier,
+// senão o colorido dessaturado no CSS); oculta e não feita = mascarada
+// como "Conquista oculta", sem nome nem descrição vazando.
 function achItemHtml(x, full) {
-  const hiddenLocked = x.hidden && !x.achieved;
-  const icon = x.achieved ? x.icon : (x.iconGray || x.icon);
-  const when = x.achieved ? fmtUnlockTime(x.unlockTime) : '';
-  return `<div class="${full ? 'achCard' : 'ach'} ${x.achieved ? 'unlocked' : 'locked'}">
+  const done = achAchieved(x);
+  const hiddenLocked = achHidden(x) && !done;
+  const icon = done ? achIcon(x) : (achIconGray(x) || achIcon(x));
+  const when = done ? fmtUnlockTime(achWhen(x)) : '';
+  const pctRaw = Number(x.percent ?? x.globalPercent ?? x.unlockPercent);
+  const pct = !hiddenLocked && Number.isFinite(pctRaw) && pctRaw > 0 && pctRaw <= 100
+    ? pctRaw : null;
+  return `<div class="${full ? 'achCard' : 'ach'} ${done ? 'unlocked' : 'locked'}">
     ${icon ? `<img src="${esc(icon)}" alt="" loading="lazy" data-remove-on-error="1">`
-      : `<span class="achIcoFallback" aria-hidden="true">${x.achieved ? '🏆' : '🔒'}</span>`}
-    <div><b>${esc(hiddenLocked ? 'Conquista oculta' : (x.name || 'Conquista'))}</b>
-    ${!hiddenLocked && x.description ? `<p>${esc(x.description)}</p>` : ''}
-    ${when ? `<p class="achWhen">Desbloqueada em ${when}</p>` : ''}</div></div>`;
+      : `<span class="achIcoFallback" aria-hidden="true">${ico(done ? 'trophy' : 'lock')}</span>`}
+    <div><b>${esc(hiddenLocked ? 'Conquista oculta' : (achName(x) || 'Conquista'))}</b>
+    ${hiddenLocked ? '<p>Desbloqueie para revelar esta conquista.</p>'
+      : achDesc(x) ? `<p>${esc(achDesc(x))}</p>` : ''}
+    ${when ? `<p class="achWhen">Desbloqueada em ${when}</p>` : ''}
+    ${pct != null ? `<p class="achPct">${pct.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}% dos jogadores têm esta conquista</p>` : ''}</div></div>`;
 }
 // Conquistas: completa na página do jogo (full: todas, desbloqueadas e
 // bloqueadas com ícone), resumida no painel lateral dos Recentes.
@@ -655,12 +817,15 @@ function achievementsHtml(g, btnId = 'achBtn', { full = false } = {}) {
   // abrir também entra aqui.
   const reasonText = achError(g) ||
     (full && gamePageId === g.id ? gamePageAchError : '');
-  const reason = reasonText ? `<p class="achReason">⚠ ${esc(reasonText)}</p>` : '';
+  const reason = reasonText ? `<p class="achReason">${ico('warn')} ${esc(reasonText)}</p>` : '';
   const loading = full && gamePageAchLoadingId === g.id;
   if (d?.list?.length) {
+    const whenMs = x => { const v = achWhen(x);
+      return typeof v === 'number' ? v : (new Date(v).getTime() || 0); };
     const sorted = [...d.list].sort((x, y) =>
-      Number(y.achieved) - Number(x.achieved) ||
-      (Number(y.unlockTime) || 0) - (Number(x.unlockTime) || 0));
+      Number(achAchieved(y)) - Number(achAchieved(x)) ||
+      Number(achHidden(x) && !achAchieved(x)) - Number(achHidden(y) && !achAchieved(y)) ||
+      whenMs(y) - whenMs(x));
     if (full) {
       // Total desconhecido: o cabeçalho já diz "X desbloqueadas".
       return `${reason}${d.total ? bar : ''}
@@ -673,6 +838,7 @@ function achievementsHtml(g, btnId = 'achBtn', { full = false } = {}) {
       ${sorted.length > shown.length
         ? `<p class="muted small">+${sorted.length - shown.length} conquistas — clique no jogo para ver todas na página dele.</p>` : ''}`;
   }
+  if (d?.knownZero) return '<p class="muted">Este jogo não tem conquistas.</p>';
   if (loading) return `${reason}<p class="muted">Buscando conquistas…</p>`;
   if (d) return `${reason}${full && !d.total ? '' : bar}
     <p class="muted">A lista detalhada ainda não chegou — clique em Atualizar conquistas para buscar.</p>${btn}`;
@@ -682,7 +848,7 @@ function achievementsHtml(g, btnId = 'achBtn', { full = false } = {}) {
   if (g.source === 'steam') {
     why = state.accounts?.steam?.connected
       ? 'Ainda sem conquistas para este jogo. Clique em Atualizar conquistas para buscar na sua conta Steam — se o jogo não tiver conquistas, é isso mesmo.'
-      : 'Conecte sua conta Steam nas configurações ⚙ para ver as conquistas: é só clicar em Conectar e logar na página oficial da Steam, sem senha no launcher.';
+      : 'Conecte sua conta Steam nas configurações para ver as conquistas: é só clicar em Conectar e logar na página oficial da Steam, sem senha no launcher.';
   } else if (g.source === 'epic') {
     why = 'As conquistas da Epic você vê dentro do jogo, no overlay da Epic (Shift+F3). Aqui elas podem não aparecer automaticamente — clique em Atualizar conquistas para tentar buscar mesmo assim.';
   } else {
@@ -694,7 +860,7 @@ function achievementsHtml(g, btnId = 'achBtn', { full = false } = {}) {
 function dlcHtml(g) {
   const dlcs = dlcList(g);
   if (!dlcs.length) return '';
-  return `<section class="box"><h3>🧩 DLCs (${dlcs.length})</h3>
+  return `<section class="box"><h3>DLCs (${dlcs.length})</h3>
     <ul class="dlcList">${dlcs.map(d => `<li>
       ${d.art ? `<img class="dlcArt" src="${esc(d.art)}" alt="" loading="lazy" data-remove-on-error="1">` : ''}
       <span class="dlcName">${esc(d.name)}</span>
@@ -707,6 +873,7 @@ function dlcHtml(g) {
 // "—" só quando não há nem resumo nem motivo.
 function achStatHtml(g) {
   const d = achData(g);
+  if (d?.knownZero) return '<b class="smallVal">nenhuma</b>';
   if (d?.total) return `<b>${d.unlocked}/${d.total}</b>`;
   if (d) return `<b class="smallVal">${achCountText(d)}</b>`;
   return achError(g) ? '<b class="smallVal">indisponível</b>' : '<b>—</b>';
@@ -723,6 +890,7 @@ function renderDetail(g) {
   }
   const detailKey = [g.id, g.favorite ? 1 : 0, isInstalled(g) ? 1 : 0,
     g.playtimeSeconds || 0, g.accountPlaytimeMinutes ?? '', g.sizeBytes || 0,
+    JSON.stringify(g.lastSession || null),
     g.lastFps?.avgFps ?? '', g.lastFps?.hasData ? 1 : 0,
     JSON.stringify(g.achievements || null), achError(g) || '',
     g.achievementsSummary?.unlocked ?? '', g.achievementsSummary?.total ?? '',
@@ -737,18 +905,18 @@ function renderDetail(g) {
     <div class="badges"><span class="badge">${sourceName(g.source)}</span>
       ${isInstalled(g) ? '' : '<span class="badge warn">Não instalado</span>'}
       ${g.sizeBytes ? `<span class="badge">${(g.sizeBytes / 1e9).toFixed(1).replace('.', ',')} GB</span>` : ''}
-      ${running ? '<span class="badge">▶ em sessão</span>' : ''}</div>
+      ${running ? '<span class="badge"><span class="liveDot"></span>em sessão</span>' : ''}</div>
     <div class="playRow"><button class="primary" id="detailPlayBtn">${primaryLabel(g)}</button>
-      <button id="detailFavBtn">${g.favorite ? '★' : '☆'}</button></div>
+      <button id="detailFavBtn" aria-label="${g.favorite ? 'Desfavoritar' : 'Favoritar'}" title="${g.favorite ? 'Desfavoritar' : 'Favoritar'}">${ico(g.favorite ? 'starFill' : 'star')}</button></div>
     <div class="stats">
       <div class="stat"><b>${fmtHours(g.playtimeSeconds)}</b><span>tempo pelo launcher</span></div>
       ${accHours ? `<div class="stat"><b>${accHours}</b><span>tempo na conta ${sourceName(g.source)}</span></div>` : ''}
-      <div class="stat"><b>${g.lastFps?.hasData ? g.lastFps.avgFps + ' FPS' : '—'}</b><span>última sessão</span></div>
+      ${lastSessionStatHtml(g)}
       <div class="stat">${achStatHtml(g)}<span>conquistas</span></div>
     </div>
     ${achBarHtml(g, true, false)}
-    <section class="box"><h3>📊 FPS da última sessão</h3>${fpsHtml(g)}</section>
-    <section class="box"><h3>🏆 Conquistas</h3><div id="achBox">${achievementsHtml(g)}</div></section>
+    ${sessionSectionHtml(g)}
+    <section class="box"><h3>Conquistas</h3><div id="achBox">${achievementsHtml(g)}</div></section>
     ${dlcHtml(g)}
     <section class="box gameActions">
       <button class="ghost" id="coverBtn">Trocar capa</button>
@@ -777,7 +945,7 @@ function confirmInstall(g) {
   openConfirm({
     title: `Instalar ${g.name}?`,
     text: `A instalação acontece na ${sourceName(g.source)}: o launcher abre a loja e você confirma por lá. Quando terminar, clique em Atualizar na Biblioteca.`,
-    okLabel: `⬇ Instalar na ${sourceName(g.source)}`, game: g,
+    okLabel: `Instalar na ${sourceName(g.source)}`, game: g,
     onOk: () => installGame(g),
   });
 }
@@ -964,8 +1132,12 @@ document.addEventListener('keydown', e => {
   }
   const { games: list } = currentList();
   const i = list.findIndex(g => g.id === selectedId);
+  const firstCard = $('grid').querySelector('.gcard');
+  const cardStep = firstCard
+    ? firstCard.offsetWidth + parseFloat(getComputedStyle($('grid')).columnGap || 20)
+    : 204;
   const cols = tab === 'recent' ? 1
-    : Math.max(1, Math.floor(($('grid').clientWidth - 20) / 204));
+    : Math.max(1, Math.floor(($('grid').clientWidth - 20) / cardStep));
   if (e.key === 'ArrowRight' && list[i + 1]) select(list[i + 1].id, true);
   else if (e.key === 'ArrowLeft' && list[i - 1]) select(list[i - 1].id, true);
   else if (e.key === 'ArrowDown' && tab !== 'recent' && list[i + cols]) select(list[i + cols].id, true);
@@ -1000,8 +1172,8 @@ function renderUpdate(u) {
   $('updateBanner').hidden = !showBanner;
   if (showBanner) {
     $('updateBannerText').textContent = ready
-      ? `✨ Atualização baixada: versão ${u.availableVersion} pronta.${u.notes ? ` ${u.notes}` : ''}`
-      : `⬇️ ${u.message}`;
+      ? `Atualização baixada: versão ${u.availableVersion} pronta.${u.notes ? ` ${u.notes}` : ''}`
+      : u.message;
     $('updateInstallBtn').hidden = !ready;
   }
 }
@@ -1067,14 +1239,14 @@ function openContextMenu(id, x, y) {
   menu.innerHTML = `
     <div class="ctxHead">${esc(g.name)}</div>
     <div class="ctxSub">${sourceName(g.source)} · ${installed ? `${fmtHours(g.playtimeSeconds)} pelo launcher` : 'não instalado'}</div>
-    <button data-act="play" role="menuitem"><span class="ctxIco">${installed ? '▶' : '⬇'}</span>${installed ? 'Jogar' : 'Instalar…'}</button>
-    <button data-act="page" role="menuitem"><span class="ctxIco">🎮</span>Abrir página do jogo<span class="ctxHint">Enter</span></button>
-    <button data-act="fav" role="menuitem"><span class="ctxIco">${g.favorite ? '★' : '☆'}</span>${g.favorite ? 'Desfavoritar' : 'Favoritar'}<span class="ctxHint">F</span></button>
+    <button data-act="play" role="menuitem"><span class="ctxIco">${ico(installed ? 'play' : 'download')}</span>${installed ? 'Jogar' : 'Instalar…'}</button>
+    <button data-act="page" role="menuitem"><span class="ctxIco">${ico('gamepad')}</span>Abrir página do jogo<span class="ctxHint">Enter</span></button>
+    <button data-act="fav" role="menuitem"><span class="ctxIco">${ico(g.favorite ? 'starFill' : 'star')}</span>${g.favorite ? 'Desfavoritar' : 'Favoritar'}<span class="ctxHint">F</span></button>
     <div class="ctxSep"></div>
-    <button data-act="ach" role="menuitem"><span class="ctxIco">🏆</span>Atualizar conquistas</button>
-    <button data-act="cover" role="menuitem"><span class="ctxIco">🖼</span>Trocar capa</button>
+    <button data-act="ach" role="menuitem"><span class="ctxIco">${ico('trophy')}</span>Atualizar conquistas</button>
+    <button data-act="cover" role="menuitem"><span class="ctxIco">${ico('image')}</span>Trocar capa</button>
     ${removable(g) ? `<div class="ctxSep"></div>
-    <button data-act="remove" role="menuitem" class="danger"><span class="ctxIco">🗑</span>Remover da biblioteca</button>` : ''}`;
+    <button data-act="remove" role="menuitem" class="danger"><span class="ctxIco">${ico('trash')}</span>Remover da biblioteca</button>` : ''}`;
   menu.hidden = false;
   // Posiciona sem sair da tela (vira p/ esquerda/cima perto das bordas).
   const r = menu.getBoundingClientRect();
@@ -1105,7 +1277,7 @@ $('grid').addEventListener('mouseleave', () => setBackground(selected()));
 
 // ---------- Página do jogo (clique esquerdo / Enter) ----------
 // Tela própria estilo PS5: banner grande de fundo (layers hero), logo
-// ou nome, jogar/instalar, favoritar, horas, FPS da última sessão com
+// ou nome, jogar/instalar, favoritar, horas, resumo da última sessão com
 // dicas, conquistas completas e DLCs. Esc ou Voltar retorna à aba.
 function openGamePage(id) {
   if (gamePageId === id) return;
@@ -1143,6 +1315,7 @@ function renderGamePage(g) {
     g.playtimeSeconds || 0, g.accountPlaytimeMinutes ?? '', g.sizeBytes || 0,
     g.logo || '', g.cover || '', artUrls(g, 'hero')[0] || '',
     g.description || g.shortDescription || '',
+    JSON.stringify(g.lastSession || null),
     JSON.stringify(g.lastFps || null), JSON.stringify(g.achievements || null),
     g.achievementsSummary?.unlocked ?? '', g.achievementsSummary?.total ?? '',
     g.achievementsUnlocked ?? '', g.achievementsTotal ?? '',
@@ -1171,7 +1344,7 @@ function renderGamePage(g) {
       `linear-gradient(165deg,hsl(${hash} 55% 26%),#0a0c22 68%)`;
   }
   $('gamePageBody').innerHTML = `
-    <div class="gpTop"><button id="gpBackBtn" class="gpBack">← Voltar</button></div>
+    <div class="gpTop"><button id="gpBackBtn" class="gpBack">${ico('back')} Voltar</button></div>
     <section class="gpHero">
       <div class="gpHeroMain">
         ${logo ? `<img class="gpLogo" id="gpLogo" src="${esc(logo)}" alt="${esc(g.name)}">`
@@ -1179,12 +1352,12 @@ function renderGamePage(g) {
         <div class="badges"><span class="badge">${sourceName(g.source)}</span>
           ${isInstalled(g) ? '' : '<span class="badge warn">Não instalado</span>'}
           ${g.sizeBytes ? `<span class="badge">${(g.sizeBytes / 1e9).toFixed(1).replace('.', ',')} GB</span>` : ''}
-          ${running ? '<span class="badge">▶ em sessão</span>' : ''}
+          ${running ? '<span class="badge"><span class="liveDot"></span>em sessão</span>' : ''}
           ${metaBits.map(m => `<span class="badge">${esc(m)}</span>`).join('')}</div>
         ${desc ? `<p class="gpDesc">${esc(desc)}</p>` : ''}
         <div class="gpActions">
           <button class="primary gpPlay" id="gpPlayBtn">${primaryLabel(g)}</button>
-          <button id="gpFavBtn">${g.favorite ? '★ Favorito' : '☆ Favoritar'}</button>
+          <button id="gpFavBtn">${g.favorite ? `${ico('starFill')} Favorito` : `${ico('star')} Favoritar`}</button>
           <button class="ghost" id="gpCoverBtn">Trocar capa</button>
           ${removable(g) ? '<button class="ghost danger" id="gpRemoveBtn">Remover da biblioteca</button>' : ''}
         </div>
@@ -1194,18 +1367,18 @@ function renderGamePage(g) {
     <section class="stats gpStats">
       ${accHours ? `<div class="stat"><b>${accHours}</b><span>tempo na conta ${sourceName(g.source)}</span></div>` : ''}
       <div class="stat"><b>${fmtHours(g.playtimeSeconds)}</b><span>tempo pelo launcher</span></div>
-      <div class="stat"><b>${g.lastFps?.hasData ? g.lastFps.avgFps + ' FPS' : '—'}</b><span>última sessão</span></div>
+      ${lastSessionStatHtml(g)}
       <div class="stat">${achStatHtml(g)}<span>conquistas</span></div>
       ${fmtLastPlayed(g) ? `<div class="stat"><b>${fmtLastPlayed(g)}</b><span>última vez jogado</span></div>` : ''}
     </section>
     <div class="gpGrid">
       <section class="box gpAchBox">
-        <div class="gpSectionHead"><h3>🏆 Conquistas</h3>
-          ${d ? `<span class="gpAchCount">${achCountText(d)}${d.total ? ' desbloqueadas' : ''}</span>` : ''}</div>
+        <div class="gpSectionHead"><h3>Conquistas</h3>
+          ${d && !d.knownZero ? `<span class="gpAchCount">${achCountText(d)}${d.total ? ' desbloqueadas' : ''}</span>` : ''}</div>
         ${achievementsHtml(g, 'gpAchBtn', { full: true })}
       </section>
       <div class="gpSide">
-        <section class="box"><h3>📊 FPS da última sessão</h3>${fpsHtml(g)}</section>
+        ${sessionSectionHtml(g)}
         ${dlcHtml(g)}
       </div>
     </div>`;
