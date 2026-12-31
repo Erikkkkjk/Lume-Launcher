@@ -1,13 +1,17 @@
 const $ = id => document.getElementById(id);
-let state = { games: [], accounts: {}, overlayHotkey: null };
-let tab = 'recent';        // recent | library | favorite
+let state = { games: [], accounts: {} };
+let tab = 'recent'; // recent | library | favorite | achievements
 let sourceFilter = 'all';  // all | steam | epic | manual | scan | outside
+let installedOnly = false; // filtro "Instalado" da Biblioteca
+let sortMode = 'name';     // name | recent | hours
+try { sortMode = localStorage.getItem('lumeSort') || 'name'; } catch {}
+if (!['name', 'recent', 'hours'].includes(sortMode)) sortMode = 'name';
 let selectedId = null;
 // Seleção INDEPENDENTE por aba: cada aba lembra a sua e trocar de aba
 // não vaza o destaque de uma para outra. selectionExplicit = a seleção
 // atual veio de ação do usuário nesta aba (não de fallback de lista
 // vazia/filtrada); só seleção explícita sobrescreve a lembrada.
-const selectionByTab = { recent: null, library: null, favorite: null };
+const selectionByTab = { recent: null, library: null, favorite: null, achievements: null };
 let selectionExplicit = false;
 let prevTab = null, prevSelectedId = null, lastMemberKey = '', lastDataKey = '';
 let lastHeroKey = '', lastDetailKey = '';
@@ -16,6 +20,24 @@ let lastHeroKey = '', lastDetailKey = '';
 let gamePageId = null, lastGamePageKey = '', gamePageJustOpened = false;
 let gamePageAchLoadingId = null, gamePageAchError = '';
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+// Assinatura barata do que a tela mostra: state:updated com a mesma
+// assinatura não re-renderiza nada (166+ jogos, hover intacto).
+let lastStateSig = '';
+function stateSignature(st) {
+  try {
+    return [st.games?.length, st.activeGameId || '', st.lastPlayedId || '',
+      JSON.stringify(st.settings || {}), st.fpsPermission?.needed ? 1 : 0,
+      st.fpsPermission?.message || '', JSON.stringify(st.accounts || {}),
+      (st.gameFolders || []).join(','),
+      (st.games || []).map(g => [g.id, displayName(g), g.namePending ? 1 : 0,
+        g.favorite ? 1 : 0, g.installed === false ? 0 : 1, g.cover || '',
+        g.playtimeSeconds || 0, g.accountPlaytimeMinutes ?? '',
+        g.lastSession?.startedAt || '', g.lastSession?.endedAt || '',
+        achData(g)?.unlocked ?? '', achData(g)?.total ?? '',
+        achData(g)?.list?.length ?? '', achError(g) || ''].join(':')).join(','),
+    ].join('|');
+  } catch { return String(Date.now()); }
+}
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Ícones desenhados (SVG inline, traço currentColor): a interface não
 // usa emoji nenhum — só texto limpo e estes desenhos simples.
@@ -32,101 +54,54 @@ const ICON_PATHS = {
   back: '<path d="M19 12H5.5m5.7-6.5L4.8 12l6.4 6.5"/>',
   warn: '<path d="M12 4 2.8 20h18.4L12 4Zm0 6v4.5m0 2.8v.2"/>',
 };
-const ico = name => `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICON_PATHS[name] || ''}</svg>`;
+const ico = name => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${ICON_PATHS[name] || ''}</svg>`;
 const SRC = { steam: 'Steam', epic: 'Epic', manual: 'Fora das lojas', scan: 'Fora das lojas' };
-const sourceName = s => SRC[s] || (window.lumeLibrary?.sourceNames || {})[s] || s;
+const sourceName = s => SRC[s] || s;
 const isInstalled = g => g.installed !== false; // legado sem o campo = instalado
-// Conquistas do jogo a partir de qualquer formato que o estado traga:
-// achievementsSummary {unlocked,total}, achievements {unlocked,total,list},
-// achievements como array direto, ou achievementsUnlocked/achievementsTotal
-// soltos. O total pode ser null (desconhecido): nesse caso NÃO inventamos
-// denominador — a UI mostra só "X desbloqueadas". Lista legada sem campo
-// total usa o tamanho da lista como total. total === 0 explícito significa
-// "o jogo não tem conquistas" (knownZero), diferente de total desconhecido.
-// Item da lista (campos aceitos): name|displayName|title,
-// description|desc, icon|iconUrl|image, iconGray|iconLocked|lockedIcon|
-// grayIcon, achieved|unlocked|isUnlocked, hidden|isHidden|secret,
-// unlockTime|unlockedAt|unlocktime (epoch s/ms ou ISO), percent|
-// globalPercent|unlockPercent opcional.
-const achAchieved = x => !!(x?.achieved ?? x?.unlocked ?? x?.isUnlocked);
-const achHidden = x => !!(x?.hidden ?? x?.isHidden ?? x?.secret);
-const achName = x => x?.name || x?.displayName || x?.title || '';
-const achDesc = x => x?.description || x?.desc || '';
-const achIcon = x => x?.icon || x?.iconUrl || x?.image || '';
-const achIconGray = x => x?.iconGray || x?.iconLocked || x?.lockedIcon || x?.grayIcon || '';
-const achWhen = x => x?.unlockTime ?? x?.unlockedAt ?? x?.unlocktime ?? x?.dateUnlocked ?? null;
+// Nome em exibição: com namePending o backend manda provisório legível
+// (pasta/executável ou 'Buscando nome…'); número cru (appid) NUNCA vira nome.
+const isRawNumericName = n => /^\d{3,}$/.test(String(n || '').trim());
+function displayName(g) {
+  const n = String(g?.name || '').trim();
+  return n && !isRawNumericName(n) ? n : 'Buscando nome…';
+}
+const pendingHtml = g => g?.namePending
+  ? '<span class="namePending">buscando nome</span>' : '';
+const nameHtml = g => esc(displayName(g)) + pendingHtml(g);
+// Conquistas no contrato do main: achievementsSummary {unlocked,total}
+// (total null = desconhecido, nunca inventar denominador) e
+// achievements {unlocked,total,list:[{name,description,achieved,
+// unlockTime,icon,iconGray}],error}. Erro sem lista = sem dados; o
+// motivo aparece via achError, não como "jogo sem conquistas".
 function achData(g) {
-  const s = g.achievementsSummary || {};
-  const a = Array.isArray(g.achievements) ? {} : (g.achievements || {});
-  const list = Array.isArray(g.achievements) ? g.achievements
-    : Array.isArray(a.list) ? a.list
-    : Array.isArray(g.achievementsList) ? g.achievementsList : [];
-  const num = v => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
-  let unlocked = [s.unlocked, a.unlocked, g.achievementsUnlocked]
-    .map(num).find(v => v != null);
-  // Lista presente manda na contagem visível; resumo maior indica lista
-  // parcial (só parte chegou) — vale o maior dos dois, sem inventar.
-  if (list.length) unlocked = Math.max(unlocked || 0, list.filter(achAchieved).length);
-  const totalField = [s.total, a.total, g.achievementsTotal]
-    .map(num).find(v => v != null) ?? null;
-  const totalFieldPresent = 'total' in s || 'total' in a || g.achievementsTotal !== undefined;
-  let total = totalField != null && totalField > 0 ? totalField : null;
-  const knownZero = totalField === 0 && !list.length;
-  if (total == null && !totalFieldPresent && list.length) total = list.length;
-  // Itens reais na lista nunca ficam fora do denominador.
-  if (total != null && list.length > total) total = list.length;
-  if (total != null && unlocked != null && unlocked > total) unlocked = total;
-  if (unlocked == null && total == null && !list.length && !knownZero) return null;
+  const a = g.achievements || {};
+  const s = g.achievementsSummary;
+  const list = Array.isArray(a.list) ? a.list : [];
+  if (a.error && !list.length && !s) return null;
+  let unlocked = s?.unlocked ?? a.unlocked ?? null;
+  if (list.length) {
+    unlocked = Math.max(unlocked || 0, list.filter(x => x.achieved).length);
+  }
+  let total = s?.total ?? a.total ?? null;
+  const knownZero = total === 0 && !a.error && !list.length;
+  if (!total) total = null;
+  if (total && list.length > total) total = list.length;
+  if (total && unlocked > total) unlocked = total;
+  if (unlocked == null && !total && !list.length && !knownZero) return null;
   return { unlocked: Math.max(0, unlocked || 0), total, list, knownZero };
 }
 const achCountText = d => !d ? ''
   : d.total ? `${d.unlocked}/${d.total}`
   : `${d.unlocked} ${d.unlocked === 1 ? 'desbloqueada' : 'desbloqueadas'}`;
-// Motivo exato (pt-BR) de conquistas indisponíveis, se o backend mandar
-// em algum destes campos opcionais. Sem o campo, cai no texto por fonte.
-const achError = g => {
-  const v = g.achievementsError || g.achievementsReason ||
-    g.achievements?.error || g.achievements?.reason ||
-    g.achievementsSummary?.error || g.achievementsSummary?.reason;
-  return typeof v === 'string' && v.trim() ? v.trim() : null;
-};
-// DLC: backend pode marcar o item (isDlc/dlc/type/kind/category) ou
-// agrupar no jogo base (dlcs[] no base, parentGameId/baseGameId no item).
-// Sem nenhum campo, comportamento atual (item aparece como jogo).
-const isDlc = g => g.isDlc === true || g.dlc === true ||
-  g.type === 'dlc' || g.kind === 'dlc' || g.category === 'dlc' ||
-  (Array.isArray(g.categories) &&
-    g.categories.some(c => /^(dlc|addons?)$/i.test(String(c)))) ||
-  !!(g.parentGameId || g.baseGameId || g.parentAppId);
-function dlcList(g) {
-  const out = [], seen = new Set();
-  const push = (name, installed, art = '') => {
-    const n = String(name || '').trim();
-    if (!n) return;
-    // Dedupe tolerante: "Jogo: Phantom Liberty (DLC)" == "Phantom Liberty".
-    const norm = n.toLowerCase()
-      .replace(new RegExp('^' + g.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').toLowerCase() + '\\s*[:\\-–]\\s*'), '')
-      .replace(/\s*\([^)]*dlc[^)]*\)\s*$/, '').trim();
-    if (seen.has(norm)) return;
-    seen.add(norm);
-    out.push({ name: n, art: art || '',
-      installed: installed === false ? false : installed === true ? true : null });
-  };
-  for (const d of [].concat(g.dlcs || [], g.dlcList || [], g.addons || [], g.expansions || [])) {
-    if (typeof d === 'string') push(d, null);
-    else if (d) push(d.name || d.title, d.installed, d.cover || d.icon || d.header || '');
-  }
-  // Itens DLC soltos na lista apontando para este jogo base.
-  for (const x of state.games) {
-    if (x.id === g.id || !isDlc(x)) continue;
-    const parent = x.parentGameId || x.baseGameId;
-    if ((parent && parent === g.id) ||
-        (x.parentAppId && g.appid && String(x.parentAppId) === String(g.appid))) {
-      push(x.name, x.installed, x.cover || x.icon || x.header || '');
-    }
-  }
-  return out;
-}
+// Motivo exato (pt-BR) de conquistas indisponíveis vindo do main.
+const achError = g => (g.achievementsError || '').trim() || null;
+// DLC confirmado já sai da grade no main (groupDlcs) e vem agrupada em
+// g.dlcs[] no jogo base; isDlc aqui é só a segunda trava da grade.
+const isDlc = g => g.isDlc === true;
+const dlcList = g => (g.dlcs || []).filter(d => d?.name).map(d => ({
+  name: d.name, installed: d.installed,
+  art: d.cover || d.icon || d.header || '',
+}));
 function fmtHours(sec) {
   if (!sec) return '0 h';
   const h = sec / 3600;
@@ -136,54 +111,39 @@ const fmtMinutes = min => !min ? null : fmtHours(min * 60);
 function lastPlayedMs(g) {
   const s = g.lastSession?.startedAt ? new Date(g.lastSession.startedAt).getTime() : 0;
   const u = g.lastPlayedUnix ? g.lastPlayedUnix * 1000 : 0;
-  const a = g.lastPlayedAt ? new Date(g.lastPlayedAt).getTime() : 0;
-  return Math.max(s || 0, u || 0, a || 0);
+  return Math.max(s || 0, u || 0);
 }
-// Resumo da última sessão jogada PELO launcher. Contrato esperado do main:
-// game.lastSession = { startedAt, endedAt, durationSec,
-//   fps: { avg, low1, frameMs, samples } | null,
-//   fpsUnavailableReason: string,
-//   achievementsUnlocked: [{ name, icon, unlockedAt }] }
-// Formato legado aceito ao mesmo tempo: game.lastFps = { hasData, avgFps,
-// onePercentLowFps, avgFrameMs, frameCount, stutterCount, tips, error }.
-// Retorna null quando o jogo nunca foi jogado pelo launcher — aí a seção
-// simplesmente não aparece. Campo ausente não vira número inventado.
+// Resumo da última sessão jogada PELO launcher. Contrato do main:
+// game.lastSession = { startedAt, endedAt, durationSec, tips[],
+//   fps: { avg, low1, frameMs, samples, stutterCount } | null,
+//   fpsUnavailableReason, achievementsUnlocked: [{name,icon,unlockedAt}] }
+// Sem sessão pelo launcher retorna null e a seção nem aparece; campo
+// ausente não vira número inventado.
 function sessionSummary(g) {
-  const ls = g.lastSession && typeof g.lastSession === 'object' ? g.lastSession : null;
-  const f = g.lastFps && typeof g.lastFps === 'object' ? g.lastFps : null;
-  const lsHas = ls && (ls.startedAt || ls.endedAt || ls.durationSec != null ||
-    ls.fps || ls.fpsUnavailableReason || Array.isArray(ls.achievementsUnlocked));
-  const legacyHas = !!(f && (f.hasData || f.error));
-  if (!lsHas && !legacyHas) return null;
+  const ls = g.lastSession;
+  if (!ls || typeof ls !== 'object') return null;
   const pos = v => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
-  let fps = null;
-  if (ls?.fps && pos(ls.fps.avg)) {
-    fps = { avg: Math.round(pos(ls.fps.avg)),
-      low1: pos(ls.fps.low1) ? Math.round(pos(ls.fps.low1)) : null,
-      frameMs: pos(ls.fps.frameMs), samples: pos(ls.fps.samples) };
-  } else if (f?.hasData && pos(f.avgFps)) {
-    fps = { avg: Math.round(pos(f.avgFps)),
-      low1: pos(f.onePercentLowFps) ? Math.round(pos(f.onePercentLowFps)) : null,
-      frameMs: pos(f.avgFrameMs), samples: pos(f.frameCount) };
-  }
-  const startedMs = ls?.startedAt ? new Date(ls.startedAt).getTime() : NaN;
-  const endedMs = ls?.endedAt ? new Date(ls.endedAt).getTime() : NaN;
-  let durationSec = pos(ls?.durationSec) ?? pos(f?.durationSec);
+  const fps = ls.fps && pos(ls.fps.avg) ? {
+    avg: Math.round(pos(ls.fps.avg)),
+    low1: pos(ls.fps.low1) ? Math.round(pos(ls.fps.low1)) : null,
+    frameMs: pos(ls.fps.frameMs), samples: pos(ls.fps.samples),
+  } : null;
+  const startedMs = ls.startedAt ? new Date(ls.startedAt).getTime() : NaN;
+  const endedMs = ls.endedAt ? new Date(ls.endedAt).getTime() : NaN;
+  let durationSec = pos(ls.durationSec);
   if (!durationSec && Number.isFinite(startedMs) && Number.isFinite(endedMs) && endedMs > startedMs) {
     durationSec = Math.round((endedMs - startedMs) / 1000);
   }
   return {
     fps,
-    fpsReason: !fps
-      ? String(ls?.fpsUnavailableReason || f?.error || '').trim() : '',
+    fpsReason: fps ? '' : String(ls.fpsUnavailableReason || '').trim(),
     durationSec,
     startedMs: Number.isFinite(startedMs) ? startedMs : null,
-    // null = main não informou; array (mesmo vazio) = informação real.
-    achievementsUnlocked: Array.isArray(ls?.achievementsUnlocked)
+    achievementsUnlocked: Array.isArray(ls.achievementsUnlocked)
       ? ls.achievementsUnlocked : null,
-    stutterCount: Number.isFinite(Number(f?.stutterCount)) && f?.hasData
-      ? Number(f.stutterCount) : null,
-    tips: Array.isArray(f?.tips) ? f.tips.filter(Boolean) : [],
+    stutterCount: fps && Number.isFinite(Number(ls.fps.stutterCount))
+      ? Number(ls.fps.stutterCount) : null,
+    tips: Array.isArray(ls.tips) ? ls.tips.filter(Boolean) : [],
   };
 }
 function fmtDuration(sec) {
@@ -196,20 +156,13 @@ function fmtDuration(sec) {
 }
 const fmtSessionWhen = ms => !ms ? '' : new Date(ms).toLocaleString('pt-BR',
   { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-// ---- Ponte com o backend: método nomeado do preload, senão invoke genérico
-// (window.api.invoke / launcher.invoke). Sem nenhum dos dois, avisa sem quebrar.
-async function callApi(names, channel, ...args) {
-  for (const n of [].concat(names)) {
-    if (typeof window.launcher?.[n] === 'function') return window.launcher[n](...args);
-  }
-  if (typeof window.api?.invoke === 'function') return window.api.invoke(channel, ...args);
-  if (typeof window.launcher?.invoke === 'function') return window.launcher.invoke(channel, ...args);
-  return { error: 'Este recurso ainda não está disponível nesta versão do launcher.' };
-}
+// ---- Ponte com o backend: métodos nomeados do preload (window.launcher).
+const callApi = (name, ...args) => window.launcher[name](...args);
 async function adopt(res, okMsg) {
   if (res?.error) { toast(res.error); return false; }
   if (res?.games) state = res;
   else if (window.launcher?.getState) state = await window.launcher.getState();
+  lastStateSig = stateSignature(state);
   render();
   if (okMsg) toast(okMsg);
   return true;
@@ -228,54 +181,47 @@ function achievementToast(d = {}) {
   t.innerHTML = `${d.icon ? `<img src="${esc(d.icon)}" alt="">` : `<span class="atTrophy">${ico('trophy')}</span>`}
     <div><div class="atLabel">Conquista desbloqueada</div>
     <div class="atName">${esc(d.achievementName || d.name || 'Nova conquista')}</div>
-    ${d.gameName ? `<div class="atGame">${esc(d.gameName)}</div>` : ''}</div>`;
+    ${d.gameName && !isRawNumericName(d.gameName) ? `<div class="atGame">${esc(d.gameName)}</div>` : ''}</div>`;
   t.hidden = false;
   requestAnimationFrame(() => t.classList.add('show'));
   clearTimeout(achTimer);
   achTimer = setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.hidden = true, 500); }, 6500);
 }
 function currentList() {
-  const query = $('search').value;
-  const q0 = query.trim().toLowerCase();
-  // Busca acha o jogo base pelo nome de uma DLC dele também.
-  const matchesQuery = g => !q0 || g.name.toLowerCase().includes(q0) ||
-    dlcList(g).some(d => d.name.toLowerCase().includes(q0));
-  let result;
-  if (window.lumeLibrary?.visibleGames) {
-    result = window.lumeLibrary.visibleGames(state.games,
-      { tab, source: sourceFilter === 'outside' ? 'all' : sourceFilter, query });
-  } else { // fallback local (preload antigo/mock): nunca esconde não instalado
-    const q = query.trim().toLowerCase();
-    let list = state.games.filter(matchesQuery);
-    if (tab === 'favorite') list = list.filter(g => g.favorite);
-    else if (tab === 'recent' && !q) {
-      const played = list.filter(g => lastPlayedMs(g) > 0).sort((a, b) => lastPlayedMs(b) - lastPlayedMs(a));
-      result = played.length ? { games: played.slice(0, 12), recentFallback: false }
-        : { games: list.slice(0, 12), recentFallback: true };
-      list = result.games;
-    }
-    if (sourceFilter !== 'all' && sourceFilter !== 'outside') list = list.filter(g => g.source === sourceFilter);
-    result = { games: list, recentFallback: result?.recentFallback || false };
+  if (tab === 'achievements') return { games: [], recentFallback: false };
+  const q = $('search').value.trim().toLowerCase();
+  // Busca acha o jogo base pelo nome de uma DLC dele também. DLC
+  // confirmada nunca vira card: aparece nos detalhes do base (dlcList).
+  const matches = g => !q ||
+    `${g.name} ${displayName(g)}`.toLowerCase().includes(q) ||
+    dlcList(g).some(d => d.name.toLowerCase().includes(q));
+  let list = state.games.filter(g => !isDlc(g) && matches(g));
+  let recentFallback = false;
+  if (tab === 'favorite') list = list.filter(g => g.favorite);
+  else if (tab === 'recent' && !q) {
+    // Recentes: só jogados de verdade; sem nenhum, biblioteca com aviso.
+    const played = list.filter(g => lastPlayedMs(g) > 0)
+      .sort((a, b) => lastPlayedMs(b) - lastPlayedMs(a));
+    if (played.length) list = played.slice(0, 12);
+    else { list = list.slice(0, 12); recentFallback = true; }
+  } else if (tab === 'recent') {
+    list.sort((a, b) => lastPlayedMs(b) - lastPlayedMs(a));
   }
-  let list = [...(result.games || [])];
-  if (sourceFilter === 'outside') list = list.filter(g => g.source === 'manual' || g.source === 'scan');
-  // Garantia: biblioteca/busca/favoritos nunca escondem jogo da conta
-  // não instalado, mesmo se a lógica de filtro do backend mudar.
-  if (tab !== 'recent' || query.trim()) {
-    const q = query.trim().toLowerCase();
-    const seen = new Set(list.map(g => g.id));
-    for (const g of state.games) {
-      if (seen.has(g.id) || isDlc(g) || !matchesQuery(g)) continue;
-      if (tab === 'favorite' && !g.favorite) continue;
-      if (sourceFilter === 'outside' && g.source !== 'manual' && g.source !== 'scan') continue;
-      if (sourceFilter !== 'all' && sourceFilter !== 'outside' && g.source !== sourceFilter) continue;
-      list.push(g);
-    }
+  if (sourceFilter === 'outside') {
+    list = list.filter(g => g.source === 'manual' || g.source === 'scan');
+  } else if (sourceFilter !== 'all') {
+    list = list.filter(g => g.source === sourceFilter);
   }
-  // DLC marcada/agrupada pelo backend nunca vira card/tile separado:
-  // ela aparece nos detalhes do jogo base (dlcList).
-  list = list.filter(g => !isDlc(g));
-  return { games: list, recentFallback: !!result.recentFallback };
+  // Biblioteca unificada: filtro "só instalados" + ordenação da referência.
+  if (tab === 'library' || tab === 'favorite') {
+    if (installedOnly) list = list.filter(isInstalled);
+    const byName = (a, b) => displayName(a).localeCompare(displayName(b), 'pt-BR');
+    const hours = g => (g.playtimeSeconds || 0) + (g.accountPlaytimeMinutes || 0) * 60;
+    if (sortMode === 'recent') list.sort((a, b) => lastPlayedMs(b) - lastPlayedMs(a) || byName(a, b));
+    else if (sortMode === 'hours') list.sort((a, b) => hours(b) - hours(a) || byName(a, b));
+    else list.sort(byName);
+  }
+  return { games: list, recentFallback };
 }
 function selected() {
   const { games } = currentList();
@@ -297,15 +243,16 @@ function artUrls(g, kind) {
 // Sem capa: placeholder composto — gradiente próprio do jogo (hash do
 // nome), iniciais grandes ao fundo e o nome bem assentado embaixo.
 function placeholderHtml(g) {
-  let hash = 0; for (const c of g.name) hash = (hash * 31 + c.charCodeAt(0)) % 360;
-  const initials = g.name.split(/[\s:–-]+/).filter(Boolean).slice(0, 2)
+  const name = displayName(g);
+  let hash = 0; for (const c of name) hash = (hash * 31 + c.charCodeAt(0)) % 360;
+  const initials = name.split(/[\s:–-]+/).filter(Boolean).slice(0, 2)
     .map(w => w[0].toUpperCase()).join('') || '?';
-  return `<div class="placeholder" style="background:radial-gradient(circle at 28% 16%,hsl(${hash} 88% 64% / .55),transparent 62%),radial-gradient(circle at 88% 92%,hsl(${(hash + 70) % 360} 80% 55% / .35),transparent 55%),linear-gradient(165deg,hsl(${hash} 58% 32%),hsl(${(hash + 40) % 360} 62% 14%) 72%,#0d1026)"><span class="phInitials" aria-hidden="true">${esc(initials)}</span><span class="phName">${esc(g.name)}</span></div>`;
+  return `<div class="placeholder" style="background:radial-gradient(circle at 28% 16%,hsl(${hash} 88% 64% / .55),transparent 62%),radial-gradient(circle at 88% 92%,hsl(${(hash + 70) % 360} 80% 55% / .35),transparent 55%),linear-gradient(165deg,hsl(${hash} 58% 32%),hsl(${(hash + 40) % 360} 62% 14%) 72%,#0d1026)"><span class="phInitials" aria-hidden="true">${esc(initials)}</span><span class="phName">${esc(name)}</span></div>`;
 }
 function artHtml(g, kind) {
   const urls = artUrls(g, kind);
   if (!urls.length) return placeholderHtml(g);
-  return `<img src="${esc(urls[0])}" data-fallbacks="${esc(JSON.stringify(urls.slice(1)))}" data-name="${esc(g.name)}" alt="" loading="lazy">`;
+  return `<img src="${esc(urls[0])}" data-fallbacks="${esc(JSON.stringify(urls.slice(1)))}" data-name="${esc(displayName(g))}" alt="" loading="lazy" decoding="async">`;
 }
 document.addEventListener('error', e => {
   const img = e.target;
@@ -323,9 +270,68 @@ document.addEventListener('error', e => {
     img.replaceWith(div.firstElementChild);
   }
 }, true);
-// Fundo hero: dois layers, crossfade com zoom bem suave (sem deslize).
+// Fundo hero: dois layers, crossfade suave (sem deslize). Junto, o tom
+// da janela acompanha o jogo em destaque (referência): amostra a arte
+// em canvas com crossOrigin; se o CORS/taint impedir, cai num fallback
+// determinístico por nome+fonte. A transição de cor é do CSS (@property).
 let bgToken = 0, bgFront = null, bgUrl = '';
+const bgLoaded = new Set();
+const toneCache = new Map();
+let toneForId = null;
+function hashHue(str) {
+  let h = 0; for (const c of String(str)) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return h;
+}
+function applyTone(pair) {
+  const r = document.documentElement.style;
+  r.setProperty('--tone', pair[0]); r.setProperty('--tone2', pair[1]);
+}
+function fallbackTonePair(g) {
+  const h = hashHue(`${displayName(g)}|${g.source || ''}`);
+  return [`hsl(${h} 52% 17%)`, `hsl(${(h + 36) % 360} 58% 8%)`];
+}
+function setTone(g) {
+  if (!g) { toneForId = null; applyTone(['#141736', '#0a0c22']); return; }
+  if (toneForId === g.id) return;
+  toneForId = g.id;
+  const cached = toneCache.get(g.id);
+  if (cached) { applyTone(cached); return; }
+  const fallback = fallbackTonePair(g);
+  applyTone(fallback); // imediato; refina se a arte deixar amostrar
+  const url = artUrls(g, 'hero')[0] || artUrls(g, 'cover')[0];
+  if (!url) { toneCache.set(g.id, fallback); return; }
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    try {
+      const c = document.createElement('canvas');
+      c.width = 24; c.height = 14;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, 24, 14);
+      const d = ctx.getImageData(0, 0, 24, 14).data; // lança se tainted
+      let r = 0, gg = 0, b = 0, w = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        const mx = Math.max(d[i], d[i + 1], d[i + 2]);
+        const mn = Math.min(d[i], d[i + 1], d[i + 2]);
+        const weight = 0.25 + (mx ? (mx - mn) / mx : 0) * 1.8; // cor viva manda
+        r += d[i] * weight; gg += d[i + 1] * weight; b += d[i + 2] * weight; w += weight;
+      }
+      r /= w; gg /= w; b /= w;
+      const mx = Math.max(r, gg, b, 1), mn = Math.min(r, gg, b);
+      if ((mx - mn) / mx < 0.12) { toneCache.set(g.id, fallback); return; } // arte cinza: fallback
+      const k = Math.min(1, 96 / mx); // escurece p/ tom de fundo, mantendo o matiz
+      const deep = [r * k, gg * k, b * k].map(Math.round);
+      const pair = [`rgb(${deep.join(',')})`,
+        `rgb(${deep.map(v => Math.round(v * 0.42)).join(',')})`];
+      toneCache.set(g.id, pair);
+      if (toneForId === g.id) applyTone(pair);
+    } catch { toneCache.set(g.id, fallback); }
+  };
+  img.onerror = () => toneCache.set(g.id, fallback);
+  img.src = url;
+}
 function setBackground(g, dir = 0) {
+  setTone(g);
   const urls = g ? [...new Set([...(g.heroCandidates || []), g.hero, g.capsule, g.header, g.cover].filter(Boolean))] : [];
   if (!urls.length) {
     bgUrl = ''; bgToken++;
@@ -334,18 +340,20 @@ function setBackground(g, dir = 0) {
   }
   if (urls[0] === bgUrl) return;
   const token = ++bgToken;
+  const swap = url => {
+    if (token !== bgToken) return;
+    bgUrl = url; bgLoaded.add(url);
+    const next = bgFront === $('bgA') ? $('bgB') : $('bgA');
+    next.style.backgroundImage = `url("${url}")`;
+    next.classList.add('on'); // só crossfade: banner troca sem mover nada
+    if (bgFront && bgFront !== next) bgFront.classList.remove('on');
+    bgFront = next;
+  };
   const tryNext = i => {
     if (token !== bgToken || i >= urls.length) return;
+    if (bgLoaded.has(urls[i])) { swap(urls[i]); return; }
     const img = new Image();
-    img.onload = () => {
-      if (token !== bgToken) return;
-      bgUrl = urls[i];
-      const next = bgFront === $('bgA') ? $('bgB') : $('bgA');
-      next.style.backgroundImage = `url("${urls[i]}")`;
-      next.classList.add('on'); // só crossfade: banner troca sem mover nada
-      if (bgFront && bgFront !== next) bgFront.classList.remove('on');
-      bgFront = next;
-    };
+    img.onload = () => swap(urls[i]);
     img.onerror = () => tryNext(i + 1);
     img.src = urls[i];
   };
@@ -364,6 +372,7 @@ function renderFilters() {
   else if (present.has('manual')) opts.push(['manual', 'Fora das lojas']);
   else if (present.has('scan')) opts.push(['scan', 'Fora das lojas']);
   if (sourceFilter !== 'all' && !opts.some(([v]) => v === sourceFilter)) sourceFilter = 'all';
+  $('filters').style.display = opts.length > 1 ? '' : 'none';
   $('filters').innerHTML = opts.length > 1
     ? [`<button data-source="all" class="${sourceFilter === 'all' ? 'active' : ''}">Todas</button>`,
        ...opts.map(([v, label]) => `<button data-source="${v}" class="${sourceFilter === v ? 'active' : ''}">${label}</button>`)].join('')
@@ -371,13 +380,6 @@ function renderFilters() {
   $('filters').querySelectorAll('button').forEach(b => b.onclick = () => {
     sourceFilter = b.dataset.source; render();
   });
-}
-function moveTabPill() {
-  const btn = document.querySelector('#tabs button.active');
-  const pill = $('tabPill');
-  if (!btn || !pill) return;
-  pill.style.width = `${btn.offsetWidth}px`;
-  pill.style.transform = `translateX(${btn.offsetLeft}px)`;
 }
 // Barra de progresso de conquistas: SÓ na página do jogo e no painel
 // lateral dos Recentes (nunca em card/ícone). Total desconhecido (null)
@@ -417,15 +419,49 @@ function renderSyncNotice() {
 function render(dir = 0) {
   renderFilters();
   renderSyncNotice();
+  renderSettings();
   document.querySelectorAll('#tabs button').forEach(b =>
     b.classList.toggle('active', b.dataset.tab === tab));
-  moveTabPill();
+  const pageGame = gamePageId
+    ? state.games.find(g => g.id === gamePageId) || null : null;
+  if (gamePageId && !pageGame) gamePageId = null;
+  document.body.dataset.tab = pageGame ? 'game' : tab;
+  $('gamePage').hidden = !pageGame;
+  if (pageGame) {
+    setBackground(pageGame, dir);
+    $('empty').hidden = true;
+    $('homeView').hidden = true;
+    $('gridView').hidden = true;
+    $('achView').hidden = true;
+    renderGamePage(pageGame);
+    renderAccounts();
+    renderGameFolders();
+    prevSelectedId = selectedId;
+    return;
+  }
+  // Seções sem grade de jogos da biblioteca: painel só nos Recentes,
+  // grade só em Biblioteca/Favoritos.
+  if (tab === 'achievements') {
+    $('homeView').hidden = true;
+    $('gridView').hidden = true;
+    $('empty').hidden = true;
+    $('achView').hidden = false;
+    if (tab !== prevTab) {
+      const view = $('achView');
+      view.classList.remove('viewIn'); void view.offsetWidth; view.classList.add('viewIn');
+      prevTab = tab;
+    }
+    renderAchievementsView();
+    renderAccounts();
+    renderGameFolders();
+    return;
+  }
+  $('achView').hidden = true;
   const { games: list, recentFallback } = currentList();
   if (!list.some(g => g.id === selectedId)) {
     // Seleção desta aba fora da lista atual (troca de aba, busca/filtro
     // escondendo, jogo removido): volta p/ a lembrada desta aba se ela
-    // estiver visível, senão o 1º da lista — sem apagar a lembrada,
-    // p/ ela voltar quando a busca/filtro sair.
+    // estiver visível, senão o 1º da lista — sem apagar a lembrada.
     const remembered = selectionByTab[tab];
     selectedId = list.some(g => g.id === remembered) ? remembered : (list[0]?.id || null);
     selectionExplicit = selectedId === remembered;
@@ -433,33 +469,12 @@ function render(dir = 0) {
   } else if (!selectionExplicit && selectionByTab[tab] &&
              selectionByTab[tab] !== selectedId &&
              list.some(g => g.id === selectionByTab[tab])) {
-    // Estava num fallback (busca/filtro escondia a lembrada): ela voltou
-    // para a lista, então restaura a seleção desta aba.
     selectedId = selectionByTab[tab];
     selectionExplicit = true;
   } else if (selectionExplicit || !selectionByTab[tab]) {
     selectionByTab[tab] = selectedId;
   }
   const sel = list.find(g => g.id === selectedId) || null;
-  // Página do jogo aberta: ela é a tela (banner do jogo de fundo, sem
-  // fileira/grade/filtros). Se o jogo sumiu do estado (removido), a
-  // página fecha sozinha e a aba volta como estava.
-  const pageGame = gamePageId
-    ? state.games.find(g => g.id === gamePageId) || null : null;
-  if (gamePageId && !pageGame) gamePageId = null;
-  $('filters').style.display = pageGame ? 'none' : '';
-  $('gamePage').hidden = !pageGame;
-  if (pageGame) {
-    setBackground(pageGame, dir);
-    $('empty').hidden = true;
-    $('homeView').hidden = true;
-    $('gridView').hidden = true;
-    renderGamePage(pageGame);
-    renderAccounts();
-    renderGameFolders();
-    prevSelectedId = selectedId;
-    return;
-  }
   setBackground(sel, dir);
   $('empty').hidden = state.games.length > 0;
   const isHome = tab === 'recent';
@@ -470,16 +485,17 @@ function render(dir = 0) {
     view.classList.remove('viewIn'); void view.offsetWidth; view.classList.add('viewIn');
     prevTab = tab;
   }
-  const memberKey = `${tab}|${sourceFilter}|${$('search').value}|${list.map(g => g.id).join(',')}`;
+  const memberKey = `${tab}|${sourceFilter}|${installedOnly ? 1 : 0}|${sortMode}|${$('search').value}|${list.map(g => g.id).join(',')}`;
   // Cards/ícones não mostram conquistas: mudança só de conquistas não
   // reconstrói fileira/grade (painel e página têm suas próprias chaves).
   const dataKey = memberKey + '|' + list.map(g =>
-    `${g.favorite ? 1 : 0}${isInstalled(g) ? 1 : 0}:${g.cover || ''}:${dlcList(g).length}`).join(',');
+    `${g.favorite ? 1 : 0}${isInstalled(g) ? 1 : 0}${g.namePending ? 1 : 0}:${displayName(g)}:${g.cover || ''}:${dlcList(g).length}`).join(',');
   const stagger = memberKey !== lastMemberKey;
   const rebuild = dataKey !== lastDataKey;
+  const keepShown = rebuild && memberKey === lastMemberKey ? gridShown : 0;
   lastMemberKey = memberKey; lastDataKey = dataKey;
   if (isHome) renderHome(list, sel, recentFallback, rebuild, stagger);
-  else renderGrid(list, sel, rebuild, stagger);
+  else renderGrid(list, sel, rebuild, stagger, keepShown);
   renderAccounts();
   renderGameFolders();
   prevSelectedId = selectedId;
@@ -538,64 +554,64 @@ function paintSelection(container) {
 }
 const removable = g => g && (g.source === 'manual' || g.source === 'scan');
 let hoverSelectPos = { x: -999, y: -999 };
-function wireCards(container, mode) {
-  container.querySelectorAll('[data-id]').forEach(el => {
-    const id = el.dataset.id;
-    if (mode === 'home') {
-      // Hover seleciona: o ícone cresce abrindo espaço e os vizinhos
-      // deslizam. Como eles se movem, um vizinho pode deslizar para
-      // baixo do cursor PARADO e disparar mouseenter — isso não pode
-      // roubar a seleção (oscilaria). Só seleciona no hover se o mouse
-      // se moveu de verdade desde a última seleção por hover.
-      el.addEventListener('mouseenter', e => {
-        if (Math.hypot(e.clientX - hoverSelectPos.x, e.clientY - hoverSelectPos.y) < 6) return;
-        hoverSelectPos = { x: e.clientX, y: e.clientY };
-        select(id, false);
-      });
-      // Clique esquerdo abre a página do jogo (jogar/instalar é lá,
-      // no menu de contexto ou nos botões do hero/painel).
-      el.addEventListener('click', () => openGamePage(id));
-    } else {
-      // Biblioteca/Favoritos: hover só destaca o card (+ banner de fundo);
-      // clique esquerdo abre a página do jogo, sem jogar/instalar direto.
-      el.addEventListener('mouseenter', () => {
-        const g = state.games.find(x => x.id === id);
-        if (g) setBackground(g);
-      });
-      el.addEventListener('click', () => openGamePage(id));
-    }
-    el.addEventListener('contextmenu', e => {
-      e.preventDefault();
-      select(id, false);
-      openContextMenu(id, e.clientX, e.clientY);
-    });
+// Delegação única p/ fileira e grade: hover só troca seleção/fundo
+// (nada de reconstruir DOM), clique abre a página, botão direito menu.
+function wireCardsOnce() {
+  const cardOf = e => e.target.closest?.('[data-id]');
+  const fresh = (e, el) => el && !el.contains(e.relatedTarget);
+  $('row').addEventListener('mouseover', e => {
+    const el = cardOf(e);
+    if (!fresh(e, el)) return;
+    // Vizinho deslizando p/ baixo do cursor PARADO não rouba a seleção:
+    // só seleciona se o mouse se moveu de verdade desde o último hover.
+    if (Math.hypot(e.clientX - hoverSelectPos.x, e.clientY - hoverSelectPos.y) < 6) return;
+    hoverSelectPos = { x: e.clientX, y: e.clientY };
+    select(el.dataset.id, false);
   });
+  $('grid').addEventListener('mouseover', e => {
+    const el = cardOf(e);
+    if (!fresh(e, el)) return;
+    const g = state.games.find(x => x.id === el.dataset.id);
+    if (g) setBackground(g); // hover na grade: só fundo/tom, sem re-render
+  });
+  for (const c of [$('row'), $('grid')]) {
+    c.addEventListener('click', e => {
+      const el = cardOf(e);
+      if (el) openGamePage(el.dataset.id);
+    });
+    c.addEventListener('contextmenu', e => {
+      const el = cardOf(e);
+      if (!el) return;
+      e.preventDefault();
+      select(el.dataset.id, false);
+      openContextMenu(el.dataset.id, e.clientX, e.clientY);
+    });
+  }
 }
 function renderHome(list, sel, recentFallback, rebuild, stagger) {
   $('recentNotice').hidden = !(recentFallback && list.length);
   if (rebuild) {
     $('row').innerHTML = list.map((g, i) => `
       <article class="tile ${isInstalled(g) ? '' : 'notInstalled'}" data-id="${esc(g.id)}"
-        role="option" aria-selected="false" title="${esc(g.name)}" style="--i:${Math.min(i, 14)}">
+        role="option" aria-selected="false" title="${esc(displayName(g))}" style="--i:${Math.min(i, 14)}">
         ${artHtml(g, 'tile')}${g.favorite ? `<span class="fav" title="Favorito">${ico('starFill')}</span>` : ''}
         ${isInstalled(g) ? '' : '<span class="installBadge">Não instalado</span>'}
       </article>`).join('') || '<p class="notice">Nenhum jogo por aqui ainda.</p>';
-    wireCards($('row'), 'home');
   }
   paintSelection($('row'));
   const hero = $('heroInfo');
   if (!sel) { hero.innerHTML = ''; lastHeroKey = ''; renderDetail(null); return; }
-  const heroKey = [sel.id, sel.name, sel.logo || '', sel.favorite ? 1 : 0,
+  const heroKey = [sel.id, displayName(sel), sel.namePending ? 1 : 0, sel.logo || '', sel.favorite ? 1 : 0,
     isInstalled(sel) ? 1 : 0, sel.playtimeSeconds || 0, sel.accountPlaytimeMinutes ?? '',
     sel.sizeBytes || 0, JSON.stringify(sel.lastSession || null),
-    sel.lastFps?.avgFps ?? '', dlcList(sel).length,
+    dlcList(sel).length,
     state.activeGameId || ''].join('|');
   if (heroKey === lastHeroKey) { renderDetail(sel); return; }
   lastHeroKey = heroKey;
   const accHours = fmtMinutes(sel.accountPlaytimeMinutes);
   hero.innerHTML = `
     ${sel.logo ? `<img class="logoImg" src="${esc(sel.logo)}" alt="" data-remove-on-error="1">` : ''}
-    <h2>${esc(sel.name)}</h2>
+    <h2>${nameHtml(sel)}</h2>
     <p class="heroMeta">${sourceName(sel.source)}${isInstalled(sel) ? '' : ' · não instalado'}${sel.sizeBytes ? ` · ${(sel.sizeBytes / 1e9).toFixed(1).replace('.', ',')} GB` : ''}
       · ${fmtHours(sel.playtimeSeconds)} pelo launcher${accHours ? ` · ${accHours} na conta ${sourceName(sel.source)}` : ''}${sessionSummary(sel)?.fps ? ` · última sessão ${sessionSummary(sel).fps.avg} FPS` : ''}</p>
     <div class="heroActions">
@@ -607,32 +623,195 @@ function renderHome(list, sel, recentFallback, rebuild, stagger) {
   $('heroFavBtn').onclick = () => toggleFav(sel.id);
   renderDetail(sel);
 }
-function renderGrid(list, sel, rebuild, stagger) {
-  if (rebuild) {
-    $('grid').innerHTML = list.map((g, i) => `
-      <article class="gcard ${stagger ? 'enter' : ''} ${isInstalled(g) ? '' : 'notInstalled'}" data-id="${esc(g.id)}"
-        role="option" aria-selected="false" title="${esc(g.name)}" style="--i:${Math.min(i, 14)}">
+// Grade preguiçosa: 48 cards por vez via IntersectionObserver — 166+
+// jogos não viram 166 imagens de uma vez. Capas loading=lazy/async.
+const GRID_PAGE = 48;
+let gridList = [], gridShown = 0, gridStagger = false;
+function gridCardHtml(g, i) {
+  return `
+      <article class="gcard ${gridStagger ? 'enter' : ''} ${isInstalled(g) ? '' : 'notInstalled'}" data-id="${esc(g.id)}"
+        role="option" aria-selected="false" title="${esc(displayName(g))}" style="--i:${Math.min(i % GRID_PAGE, 14)}">
         <div class="cover">${artHtml(g, 'cover')}${g.favorite ? `<span class="fav" title="Favorito">${ico('starFill')}</span>` : ''}
           ${isInstalled(g) ? '' : '<span class="installBadge">Não instalado</span>'}</div>
-        <div class="meta"><div class="name">${esc(g.name)}</div>
+        <div class="meta"><div class="name">${nameHtml(g)}</div>
         <div class="sub">${sourceName(g.source)} · ${isInstalled(g) ? fmtHours(g.playtimeSeconds) : 'não instalado'}${fmtMinutes(g.accountPlaytimeMinutes) ? ` · ${fmtMinutes(g.accountPlaytimeMinutes)} na conta` : ''}${dlcList(g).length ? ` · +${dlcList(g).length} DLC${dlcList(g).length > 1 ? 's' : ''}` : ''}</div>
         </div>
-      </article>`).join('')
-      || `<p class="notice">${tab === 'favorite' ? 'Nenhum favorito ainda — aperte F num jogo para favoritar.' : 'Nenhum jogo encontrado com esse filtro.'}</p>`;
-    wireCards($('grid'), 'grid');
-  }
-  paintSelection($('grid'));
-  // Diagnóstico discreto: quantos jogos vieram de cada fonte.
-  const c = state.sourceCounts || {};
-  const breakdown = tab === 'library' && (c.steam || c.epic || c.outside)
-    ? ` · Steam ${c.steam || 0} · Epic ${c.epic || 0} · conta ${c.account || 0} · fora das lojas ${c.outside || 0}`
-    : '';
-  $('gridCount').textContent =
-    `${tab === 'favorite' ? 'Favoritos' : 'Biblioteca'} · ${list.length} ${list.length === 1 ? 'jogo' : 'jogos'}${breakdown}`;
+      </article>`;
 }
-async function toggleFav(id) { await adopt(await callApi('toggleFavorite', 'game:favorite', id)); }
+const gridObserver = new IntersectionObserver(entries => {
+  if (entries.some(e => e.isIntersecting)) appendGridCards();
+}, { root: $('grid'), rootMargin: '700px' });
+function appendGridCards(count = GRID_PAGE) {
+  const grid = $('grid');
+  grid.querySelector('.gridSentinel')?.remove();
+  const next = gridList.slice(gridShown, gridShown + count);
+  if (next.length) {
+    grid.insertAdjacentHTML('beforeend',
+      next.map((g, j) => gridCardHtml(g, gridShown + j)).join(''));
+  }
+  gridShown += next.length;
+  if (gridShown < gridList.length) {
+    const sentinel = document.createElement('div');
+    sentinel.className = 'gridSentinel';
+    grid.appendChild(sentinel);
+    gridObserver.observe(sentinel);
+  }
+  paintSelection(grid);
+}
+function renderGrid(list, sel, rebuild, stagger, keepShown = 0) {
+  gridList = list;
+  if (rebuild) {
+    gridObserver.disconnect();
+    gridStagger = stagger;
+    $('grid').innerHTML = list.length ? ''
+      : `<p class="notice">${tab === 'favorite' ? 'Nenhum favorito ainda — aperte F num jogo para favoritar.' : 'Nenhum jogo encontrado com esse filtro.'}</p>`;
+    gridShown = 0;
+    // Rebuild por mudança de dado (favorito/capa) mantém quantos cards
+    // já estavam na tela p/ a rolagem não pular p/ o começo.
+    appendGridCards(Math.max(GRID_PAGE, keepShown));
+  } else {
+    paintSelection($('grid'));
+  }
+  renderContinue();
+  $('gridCount').textContent =
+    `${tab === 'favorite' ? 'Favoritos' : 'Biblioteca'} · ${list.length} ${list.length === 1 ? 'jogo' : 'jogos'}`;
+}
+// "Continuar jogando": SÓ o último jogo jogado (state.lastPlayedId do
+// backend; sem ele, deriva da sessão/LastPlayed mais recente). Sem
+// nenhum jogo jogado, o card simplesmente não aparece.
+function lastPlayedGame() {
+  const byId = state.lastPlayedId &&
+    state.games.find(g => g.id === state.lastPlayedId && !isDlc(g));
+  if (byId) return byId;
+  let best = null, bestMs = 0;
+  for (const g of state.games) {
+    if (isDlc(g)) continue;
+    const ms = lastPlayedMs(g);
+    if (ms > bestMs) { bestMs = ms; best = g; }
+  }
+  return best;
+}
+let lastContinueKey = '';
+function renderContinue() {
+  const el = $('continueCard');
+  const g = tab === 'library' && !$('search').value.trim() ? lastPlayedGame() : null;
+  if (!g) { el.hidden = true; lastContinueKey = ''; return; }
+  const urls = artUrls(g, 'hero');
+  const key = [g.id, displayName(g), g.namePending ? 1 : 0, isInstalled(g) ? 1 : 0,
+    urls[0] || '', g.playtimeSeconds || 0, g.accountPlaytimeMinutes ?? '',
+    lastPlayedMs(g), state.activeGameId || ''].join('|');
+  el.hidden = false;
+  if (key === lastContinueKey) return;
+  lastContinueKey = key;
+  const totalSec = (g.playtimeSeconds || 0) + (g.accountPlaytimeMinutes || 0) * 60;
+  const when = fmtLastPlayed(g);
+  el.innerHTML = `
+    ${urls.length ? `<img class="ccBanner" src="${esc(urls[0])}" data-fallbacks="${esc(JSON.stringify(urls.slice(1)))}" data-name="${esc(displayName(g))}" alt="" decoding="async">` : ''}
+    <div class="ccShade"></div>
+    <div class="ccBody">
+      <span class="ccLabel">Continuar jogando</span>
+      <h2>${nameHtml(g)}</h2>
+      <p class="ccMeta">${totalSec ? `${fmtHours(totalSec)} jogadas · ` : ''}${when ? `última vez em ${when} · ` : ''}${sourceName(g.source)}${isInstalled(g) ? '' : ' · não instalado'}</p>
+      <div class="ccActions">
+        <button class="primary" id="ccPlayBtn">${primaryLabel(g)}</button>
+        <button id="ccDetailsBtn">Detalhes</button>
+      </div>
+    </div>`;
+  $('ccPlayBtn').onclick = () => primaryAction(g.id);
+  $('ccDetailsBtn').onclick = () => openGamePage(g.id);
+  el.onmouseenter = () => setBackground(g);
+}
+// Seção Conquistas: resumo real por jogo (só quem tem dado de verdade);
+// clique abre a página do jogo com os cards completos.
+let lastAchViewKey = '';
+function renderAchievementsView() {
+  const rows = state.games.filter(g => !isDlc(g))
+    .map(g => ({ g, d: achData(g) }))
+    .filter(x => x.d && !x.d.knownZero && (x.d.total || x.d.unlocked));
+  const key = rows.map(x => `${x.g.id}:${x.d.unlocked}/${x.d.total}:${displayName(x.g)}`).join(',');
+  if (key === lastAchViewKey) return;
+  lastAchViewKey = key;
+  const totU = rows.reduce((sum, x) => sum + x.d.unlocked, 0);
+  const totT = rows.reduce((sum, x) => sum + (x.d.total || 0), 0);
+  $('achSummary').textContent = rows.length
+    ? `${totU}${totT ? ` de ${totT}` : ''} conquistas desbloqueadas em ${rows.length} ${rows.length === 1 ? 'jogo' : 'jogos'}. Clique num jogo para ver todas, feitas e não feitas.`
+    : 'Ainda sem conquistas para mostrar. Jogue pelo launcher ou atualize as conquistas na página de um jogo.';
+  rows.sort((a, b) =>
+    (b.d.total ? b.d.unlocked / b.d.total : 0) - (a.d.total ? a.d.unlocked / a.d.total : 0) ||
+    b.d.unlocked - a.d.unlocked);
+  $('achList').innerHTML = rows.map(({ g, d }) => `
+    <button class="achGameRow" data-ach-game="${esc(g.id)}">
+      <span class="cover">${artHtml(g, 'cover')}</span>
+      <span class="info"><b>${nameHtml(g)}</b>
+      ${achBarHtml(g, true, false) || `<span class="achCount">${ico('trophy')} ${achCountText(d)}</span>`}</span>
+    </button>`).join('');
+  $('achList').querySelectorAll('[data-ach-game]').forEach(b =>
+    b.onclick = () => openGamePage(b.dataset.achGame));
+}
+// Configurações de comportamento (item 10): lê de state.settings com os
+// padrões combinados e salva via launcher.saveSettings existente.
+const SETTING_FIELDS = [
+  ['setMinimizeOnLaunch', 'minimizeOnLaunch', true],
+  ['setCloseToTray', 'closeToTray', false],
+  ['setOpenAtLogin', 'openAtLogin', false],
+];
+let lastSettingsKey = '';
+function renderSettings(force = false) {
+  const st = state.settings || {};
+  const key = SETTING_FIELDS.map(([, k, d]) => st[k] ?? d).join('|');
+  if (!force && key === lastSettingsKey) return;
+  lastSettingsKey = key;
+  for (const [id, k, d] of SETTING_FIELDS) {
+    const el = $(id);
+    if (el) el.checked = st[k] ?? d;
+  }
+}
+async function saveSetting(key, value) {
+  const next = { ...(state.settings || {}), [key]: value };
+  try {
+    const res = await callApi('saveSettings', next);
+    if (res?.error) throw new Error(res.error);
+    if (res?.games) state = res;
+    else if (window.launcher?.getState) state = await window.launcher.getState();
+    // Se o estado devolvido ainda não ecoa a chave, mantém o valor local
+    // p/ o interruptor não brigar com o usuário.
+    if (state.settings?.[key] === undefined) {
+      state.settings = { ...(state.settings || {}), [key]: value };
+    }
+    lastStateSig = stateSignature(state);
+    lastSettingsKey = ''; renderSettings();
+    toast('Configuração salva.');
+  } catch (e) {
+    toast(e.message || 'Não foi possível salvar a configuração.');
+    lastSettingsKey = ''; renderSettings(true); // volta ao valor real
+  }
+}
+// Permissão de FPS (item 5): mensagem + botão de elevação na página do
+// jogo e no painel dos Recentes, só quando o backend pede.
+function fpsPermHtml() {
+  const perm = state.fpsPermission;
+  if (!perm?.needed) return '';
+  const msg = typeof perm.message === 'string' && perm.message.trim()
+    ? perm.message.trim()
+    : 'A medição de FPS precisa de permissão de administrador para ler os quadros do jogo. Sem ela, o tempo de sessão e as conquistas continuam contando.';
+  return `<section class="fpsPermBox"><h3>${ico('warn')} Permissão para medir FPS</h3>
+    <p>${esc(msg)}</p>
+    <button class="primary" data-fps-elevate>Permitir medição de FPS</button></section>`;
+}
+async function requestFpsElevation(btn) {
+  btn.disabled = true; btn.textContent = 'Pedindo permissão…';
+  try {
+    const res = await callApi('requestFpsElevation');
+    if (res?.error) throw new Error(res.error);
+    await adopt(res, 'Permissão concedida. O FPS passa a ser medido nas sessões.');
+  } catch (e) {
+    toast(e.message || 'Não foi possível pedir a permissão agora.');
+    if (btn.isConnected) { btn.disabled = false; btn.textContent = 'Permitir medição de FPS'; }
+  }
+}
+async function toggleFav(id) { await adopt(await callApi('toggleFavorite', id)); }
 async function setCover(id) {
-  const res = await callApi(['setCover', 'setGameCover'], 'game:set-cover', id);
+  const res = await callApi('setCover', id);
   if (res?.canceled) return;
   await adopt(res, 'Capa atualizada.');
 }
@@ -641,14 +820,11 @@ function removeGame(g) {
   // o jogo some do estado e a página fecha sozinha no próximo render.
   closeContextMenu();
   openConfirm({
-    title: `Remover “${g.name}”?`,
+    title: `Remover “${displayName(g)}”?`,
     text: 'Ele sai da biblioteca do launcher e não volta na próxima atualização. Isso não desinstala o jogo do PC.',
     okLabel: 'Remover', danger: true, game: g,
     onOk: async () => {
-      let res = await callApi(['removeGame', 'remove'], 'game:remove', g.id);
-      if (res?.error && g.source === 'manual' && window.launcher?.removeManual) {
-        res = await window.launcher.removeManual(g.id);
-      }
+      const res = await callApi('removeGame', g.id);
       selectedId = null; selectionExplicit = false; lastDataKey = '';
       for (const t of Object.keys(selectionByTab)) {
         if (selectionByTab[t] === g.id) selectionByTab[t] = null;
@@ -713,10 +889,10 @@ function sessionSummaryHtml(g) {
       achPart = `<p class="sessionAchTitle">Conquistas desbloqueadas nesta sessão</p>
         <div>${s.achievementsUnlocked.map(x => `
           <div class="ach unlocked">
-            ${achIcon(x) ? `<img src="${esc(achIcon(x))}" alt="" loading="lazy" data-remove-on-error="1">`
+            ${x.icon ? `<img src="${esc(x.icon)}" alt="" loading="lazy" data-remove-on-error="1">`
               : `<span class="achIcoFallback" aria-hidden="true">${ico('trophy')}</span>`}
-            <div><b>${esc(achName(x) || 'Conquista')}</b>
-            ${achWhen(x) && fmtUnlockTime(achWhen(x)) ? `<p class="achWhen">${fmtUnlockTime(achWhen(x))}</p>` : ''}</div>
+            <div><b>${esc(x.name || 'Conquista')}</b>
+            ${x.unlockedAt ? `<p class="achWhen">${fmtUnlockTime(x.unlockedAt)}</p>` : ''}</div>
           </div>`).join('')}</div>`;
     } else {
       const d = achData(g);
@@ -752,7 +928,7 @@ function sessionSectionHtml(g) {
 async function fetchAchievements(id, btn) {
   const label = btn?.textContent;
   if (btn) { btn.disabled = true; btn.textContent = 'Buscando conquistas…'; }
-  const ok = await adopt(await callApi('fetchAchievements', 'game:achievements', id),
+  const ok = await adopt(await callApi('fetchAchievements', id),
     'Conquistas atualizadas.');
   if (!ok && btn?.isConnected) { btn.disabled = false; btn.textContent = label; }
   if (ok && gamePageId === id) { lastGamePageKey = ''; render(); }
@@ -765,7 +941,7 @@ async function fetchAchievementsOnOpen(id) {
   lastGamePageKey = '';
   if (gamePageId === id) render();
   try {
-    const res = await callApi('fetchAchievements', 'game:achievements', id);
+    const res = await callApi('fetchAchievements', id);
     if (res?.error) { if (gamePageId === id) gamePageAchError = res.error; }
     else if (res?.games) state = res;
     else if (window.launcher?.getState) state = await window.launcher.getState();
@@ -786,25 +962,18 @@ function fmtUnlockTime(v) {
     { day: '2-digit', month: '2-digit', year: 'numeric' });
 }
 // Item de conquista estilo Steam/Hydra: feita = ícone colorido + data
-// (quando houver); não feita = ícone cinza/apagado (iconGray se vier,
-// senão o colorido dessaturado no CSS); oculta e não feita = mascarada
-// como "Conquista oculta", sem nome nem descrição vazando.
+// (quando houver); não feita = ícone cinza (iconGray, senão o colorido
+// dessaturado no CSS). Nome e descrição sempre que a fonte traz.
 function achItemHtml(x, full) {
-  const done = achAchieved(x);
-  const hiddenLocked = achHidden(x) && !done;
-  const icon = done ? achIcon(x) : (achIconGray(x) || achIcon(x));
-  const when = done ? fmtUnlockTime(achWhen(x)) : '';
-  const pctRaw = Number(x.percent ?? x.globalPercent ?? x.unlockPercent);
-  const pct = !hiddenLocked && Number.isFinite(pctRaw) && pctRaw > 0 && pctRaw <= 100
-    ? pctRaw : null;
+  const done = Boolean(x.achieved);
+  const icon = done ? x.icon : (x.iconGray || x.icon);
+  const when = done ? fmtUnlockTime(x.unlockTime) : '';
   return `<div class="${full ? 'achCard' : 'ach'} ${done ? 'unlocked' : 'locked'}">
     ${icon ? `<img src="${esc(icon)}" alt="" loading="lazy" data-remove-on-error="1">`
       : `<span class="achIcoFallback" aria-hidden="true">${ico(done ? 'trophy' : 'lock')}</span>`}
-    <div><b>${esc(hiddenLocked ? 'Conquista oculta' : (achName(x) || 'Conquista'))}</b>
-    ${hiddenLocked ? '<p>Desbloqueie para revelar esta conquista.</p>'
-      : achDesc(x) ? `<p>${esc(achDesc(x))}</p>` : ''}
-    ${when ? `<p class="achWhen">Desbloqueada em ${when}</p>` : ''}
-    ${pct != null ? `<p class="achPct">${pct.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}% dos jogadores têm esta conquista</p>` : ''}</div></div>`;
+    <div><b>${esc(x.name || 'Conquista')}</b>
+    ${x.description ? `<p>${esc(x.description)}</p>` : ''}
+    ${when ? `<p class="achWhen">Desbloqueada em ${when}</p>` : ''}</div></div>`;
 }
 // Conquistas: completa na página do jogo (full: todas, desbloqueadas e
 // bloqueadas com ícone), resumida no painel lateral dos Recentes.
@@ -820,11 +989,10 @@ function achievementsHtml(g, btnId = 'achBtn', { full = false } = {}) {
   const reason = reasonText ? `<p class="achReason">${ico('warn')} ${esc(reasonText)}</p>` : '';
   const loading = full && gamePageAchLoadingId === g.id;
   if (d?.list?.length) {
-    const whenMs = x => { const v = achWhen(x);
-      return typeof v === 'number' ? v : (new Date(v).getTime() || 0); };
+    const whenMs = x => typeof x.unlockTime === 'number'
+      ? x.unlockTime : (new Date(x.unlockTime).getTime() || 0);
     const sorted = [...d.list].sort((x, y) =>
-      Number(achAchieved(y)) - Number(achAchieved(x)) ||
-      Number(achHidden(x) && !achAchieved(x)) - Number(achHidden(y) && !achAchieved(y)) ||
+      Number(Boolean(y.achieved)) - Number(Boolean(x.achieved)) ||
       whenMs(y) - whenMs(x));
     if (full) {
       // Total desconhecido: o cabeçalho já diz "X desbloqueadas".
@@ -847,12 +1015,12 @@ function achievementsHtml(g, btnId = 'achBtn', { full = false } = {}) {
   let why;
   if (g.source === 'steam') {
     why = state.accounts?.steam?.connected
-      ? 'Ainda sem conquistas para este jogo. Clique em Atualizar conquistas para buscar na sua conta Steam — se o jogo não tiver conquistas, é isso mesmo.'
-      : 'Conecte sua conta Steam nas configurações para ver as conquistas: é só clicar em Conectar e logar na página oficial da Steam, sem senha no launcher.';
+      ? 'Ainda sem conquistas. Clique em Atualizar conquistas p/ buscar na sua conta Steam.'
+      : 'Conecte sua conta Steam nas configurações p/ ver as conquistas (login na página oficial, sem senha no launcher).';
   } else if (g.source === 'epic') {
-    why = 'As conquistas da Epic você vê dentro do jogo, no overlay da Epic (Shift+F3). Aqui elas podem não aparecer automaticamente — clique em Atualizar conquistas para tentar buscar mesmo assim.';
+    why = 'As conquistas da Epic ficam no overlay dela (Shift+F3 no jogo); a Epic não as expõe p/ o launcher.';
   } else {
-    why = 'Sem conquistas detectadas para este jogo ainda. Em jogos de fora das lojas, elas aparecem aqui se o emulador gravar os arquivos locais de conquistas no PC; sem emulador, pode não haver conquistas para mostrar.';
+    why = 'Sem conquistas detectadas ainda: em jogos de fora das lojas, elas aparecem se o emulador gravar os arquivos locais no PC.';
   }
   return `<p class="muted">${why}</p>${btn}`;
 }
@@ -891,17 +1059,17 @@ function renderDetail(g) {
   const detailKey = [g.id, g.favorite ? 1 : 0, isInstalled(g) ? 1 : 0,
     g.playtimeSeconds || 0, g.accountPlaytimeMinutes ?? '', g.sizeBytes || 0,
     JSON.stringify(g.lastSession || null),
-    g.lastFps?.avgFps ?? '', g.lastFps?.hasData ? 1 : 0,
     JSON.stringify(g.achievements || null), achError(g) || '',
     g.achievementsSummary?.unlocked ?? '', g.achievementsSummary?.total ?? '',
-    dlcList(g).map(d => d.name).join(','),
+    dlcList(g).map(d => d.name).join(','), displayName(g), g.namePending ? 1 : 0,
+    state.fpsPermission?.needed ? 1 : 0, state.fpsPermission?.message || '',
     state.activeGameId || '', state.accounts?.steam?.connected ? 1 : 0].join('|');
   if (detailKey === lastDetailKey) return; // hover repetido não reconstrói
   lastDetailKey = detailKey;
   const running = state.activeGameId === g.id;
   const accHours = fmtMinutes(g.accountPlaytimeMinutes);
   d.innerHTML = `
-    <h2>${esc(g.name)}</h2>
+    <h2>${nameHtml(g)}</h2>
     <div class="badges"><span class="badge">${sourceName(g.source)}</span>
       ${isInstalled(g) ? '' : '<span class="badge warn">Não instalado</span>'}
       ${g.sizeBytes ? `<span class="badge">${(g.sizeBytes / 1e9).toFixed(1).replace('.', ',')} GB</span>` : ''}
@@ -915,6 +1083,7 @@ function renderDetail(g) {
       <div class="stat">${achStatHtml(g)}<span>conquistas</span></div>
     </div>
     ${achBarHtml(g, true, false)}
+    ${fpsPermHtml()}
     ${sessionSectionHtml(g)}
     <section class="box"><h3>Conquistas</h3><div id="achBox">${achievementsHtml(g)}</div></section>
     ${dlcHtml(g)}
@@ -936,29 +1105,28 @@ async function primaryAction(id) {
   if (!g) return;
   if (!isInstalled(g)) return confirmInstall(g);
   try {
-    const res = await callApi('launch', 'game:launch', id);
+    const res = await callApi('launch', id);
     if (await adopt(res)) toast('Abrindo o jogo… overlay de FPS no F9.');
   } catch (e) { toast(e.message || 'Não foi possível abrir o jogo.'); }
 }
 function confirmInstall(g) {
   closeContextMenu();
   openConfirm({
-    title: `Instalar ${g.name}?`,
+    title: `Instalar ${displayName(g)}?`,
     text: `A instalação acontece na ${sourceName(g.source)}: o launcher abre a loja e você confirma por lá. Quando terminar, clique em Atualizar na Biblioteca.`,
     okLabel: `Instalar na ${sourceName(g.source)}`, game: g,
     onOk: () => installGame(g),
   });
 }
 async function installGame(g) {
-  toast(`Pedindo a instalação de ${g.name} na ${sourceName(g.source)}…`);
-  const res = await callApi(['installGame', 'install'], 'game:install', g.id);
+  toast(`Pedindo a instalação de ${displayName(g)} na ${sourceName(g.source)}…`);
+  const res = await callApi('installGame', g.id);
   await adopt(res, res?.error ? null
     : 'Instalação iniciada na loja. Quando terminar, clique em Atualizar na Biblioteca.');
 }
 async function rescanLibrary() {
   toast('Procurando jogos instalados e nas contas…');
-  let res = await callApi(['rescanLibrary', 'libraryRescan'], 'library:rescan');
-  if (res?.error && window.launcher?.rescan) res = await window.launcher.rescan();
+  const res = await callApi('rescan');
   if (await adopt(res)) toast(`${state.games.length} jogo(s) na biblioteca.`);
 }
 // ---- Contas (Steam/Epic) nas configurações
@@ -1017,17 +1185,14 @@ function renderAccounts() {
 async function accountAction(action, provider) {
   accountBusy = action; accountBusyProvider = provider || ''; renderAccounts();
   try {
-    const names = {
-      'steam-connect': ['connectSteam', 'steamConnect'],
-      'steam-disconnect': ['disconnectSteam', 'steamDisconnect'],
-      'epic-connect': ['connectEpic', 'epicConnect'],
-      'epic-disconnect': ['disconnectEpic', 'epicDisconnect'],
-      sync: ['syncAccounts', 'syncAccount'],
+    const name = {
+      'steam-connect': 'connectSteam',
+      'steam-disconnect': 'disconnectSteam',
+      'epic-connect': 'connectEpic',
+      'epic-disconnect': 'disconnectEpic',
+      sync: 'syncAccounts',
     }[action];
-    const channel = action === 'sync' ? 'account:sync' : `account:${action}`;
-    const res = provider
-      ? await callApi(names, channel, provider)
-      : await callApi(names, channel);
+    const res = await callApi(name);
     const msgs = { 'steam-connect': 'Steam conectada!', 'epic-connect': 'Epic conectada!',
       'steam-disconnect': 'Steam desconectada.', 'epic-disconnect': 'Epic desconectada.',
       sync: 'Conta sincronizada.' };
@@ -1051,14 +1216,13 @@ function renderGameFolders() {
   el.querySelectorAll('[data-remove-folder]').forEach(b => {
     b.onclick = async () => {
       toast('Removendo a pasta e atualizando a biblioteca…');
-      await adopt(await callApi('removeGameFolder', 'game:remove-folder',
-        b.dataset.removeFolder));
+      await adopt(await callApi('removeGameFolder', b.dataset.removeFolder));
     };
   });
 }
 async function addGameFolder() {
   toast('Escolha a pasta onde seus jogos estão…');
-  const res = await callApi('addGameFolder', 'game:add-folder');
+  const res = await callApi('addGameFolder');
   if (await adopt(res)) {
     toast(`${state.games.length} jogo(s) na biblioteca.`);
   }
@@ -1067,6 +1231,7 @@ async function refresh(rescan) {
   if (rescan) return rescanLibrary();
   if (!window.launcher?.getState) return;
   state = await window.launcher.getState();
+  lastStateSig = stateSignature(state);
   render();
 }
 // Ripple discreto em todos os botões
@@ -1081,21 +1246,42 @@ document.addEventListener('pointerdown', e => {
   btn.appendChild(span);
   setTimeout(() => span.remove(), 600);
 });
-$('search').addEventListener('input', () => {
+// Busca com debounce: digitar não re-renderiza a grade a cada tecla.
+let searchTimer = null;
+function runTopSearch() {
   if (gamePageId) leaveGamePage(); // buscar sai da página e mostra o resultado
   render();
+}
+$('search').addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(runTopSearch, 140);
 });
+$('installedOnly').onchange = e => { installedOnly = e.target.checked; render(); };
+$('sortSelect').value = sortMode;
+$('sortSelect').onchange = e => {
+  sortMode = e.target.value;
+  try { localStorage.setItem('lumeSort', sortMode); } catch {}
+  render();
+};
+for (const [id, key] of SETTING_FIELDS) {
+  $(id).addEventListener('change', e => saveSetting(key, e.target.checked));
+}
+document.addEventListener('click', e => {
+  const btn = e.target.closest?.('[data-fps-elevate]');
+  if (btn) requestFpsElevation(btn);
+});
+wireCardsOnce();
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
-window.addEventListener('resize', moveTabPill);
 $('row').addEventListener('wheel', e => {
   if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { $('row').scrollLeft += e.deltaY; e.preventDefault(); }
 }, { passive: false });
 $('rescanBtn').onclick = rescanLibrary; // Atualizar mora na Biblioteca
-if ($('addFolderBtn')) $('addFolderBtn').onclick = addGameFolder;
-if ($('addFolderSettingsBtn')) $('addFolderSettingsBtn').onclick = addGameFolder;
-$('addBtn').onclick = async () => { await adopt(await callApi('addManual', 'game:add-manual')); };
+$('addFolderBtn').onclick = addGameFolder;
+$('addFolderSettingsBtn').onclick = addGameFolder;
+$('addBtn').onclick = async () => { await adopt(await callApi('addManual')); };
 $('settingsBtn').onclick = async () => {
-  $('settingsModal').hidden = false; renderAccounts(); renderGameFolders();
+  $('settingsModal').hidden = false;
+  renderSettings(true); renderAccounts(); renderGameFolders();
   await refresh(false).catch(() => {}); // contas fresquinhas
 };
 $('closeSettingsBtn').onclick = () => $('settingsModal').hidden = true;
@@ -1123,13 +1309,14 @@ document.addEventListener('keydown', e => {
     else if (gamePageId) closeGamePage();
     return;
   }
-  if (/INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
   if (!$('settingsModal').hidden || !$('confirmModal').hidden) return;
   if (gamePageId) {
     // Na página: F favorita; Enter/setas são dos botões e da rolagem.
     if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey) toggleFav(gamePageId);
     return;
   }
+  if (tab === 'achievements') return;
   const { games: list } = currentList();
   const i = list.findIndex(g => g.id === selectedId);
   const firstCard = $('grid').querySelector('.gcard');
@@ -1194,15 +1381,16 @@ $('checkUpdateBtn').onclick = async () => {
 };
 window.launcher?.onUpdateStatus?.(renderUpdate);
 window.launcher?.getUpdate?.().then(renderUpdate).catch(() => {});
-window.launcher?.onUpdate?.(() => refresh(false));
-// Toast de conquista: método nomeado ou evento genérico, o que existir.
-if (typeof window.launcher?.onAchievementUnlocked === 'function') {
-  window.launcher.onAchievementUnlocked(achievementToast);
-} else if (typeof window.api?.on === 'function') {
-  window.api.on('achievement:unlocked', achievementToast);
-} else if (typeof window.launcher?.on === 'function') {
-  window.launcher.on('achievement:unlocked', achievementToast);
-}
+window.launcher?.onUpdate?.(async () => {
+  if (!window.launcher?.getState) return;
+  const next = await window.launcher.getState();
+  const sig = stateSignature(next);
+  if (sig === lastStateSig) return; // nada visível mudou: sem re-render
+  lastStateSig = sig;
+  state = next;
+  render();
+});
+window.launcher?.onAchievementUnlocked(achievementToast);
 refresh(false);
 
 // ---------- Confirmação no estilo do app (instalar / remover) ----------
@@ -1237,7 +1425,7 @@ function openContextMenu(id, x, y) {
   const menu = $('ctxMenu');
   const installed = isInstalled(g);
   menu.innerHTML = `
-    <div class="ctxHead">${esc(g.name)}</div>
+    <div class="ctxHead">${nameHtml(g)}</div>
     <div class="ctxSub">${sourceName(g.source)} · ${installed ? `${fmtHours(g.playtimeSeconds)} pelo launcher` : 'não instalado'}</div>
     <button data-act="play" role="menuitem"><span class="ctxIco">${ico(installed ? 'play' : 'download')}</span>${installed ? 'Jogar' : 'Instalar…'}</button>
     <button data-act="page" role="menuitem"><span class="ctxIco">${ico('gamepad')}</span>Abrir página do jogo<span class="ctxHint">Enter</span></button>
@@ -1311,18 +1499,18 @@ function fmtLastPlayed(g) {
 function renderGamePage(g) {
   const d = achData(g);
   const dlcs = dlcList(g);
-  const key = [g.id, g.name, g.favorite ? 1 : 0, isInstalled(g) ? 1 : 0,
+  const key = [g.id, displayName(g), g.namePending ? 1 : 0, g.favorite ? 1 : 0, isInstalled(g) ? 1 : 0,
     g.playtimeSeconds || 0, g.accountPlaytimeMinutes ?? '', g.sizeBytes || 0,
     g.logo || '', g.cover || '', artUrls(g, 'hero')[0] || '',
-    g.description || g.shortDescription || '',
+    g.description || '',
     JSON.stringify(g.lastSession || null),
-    JSON.stringify(g.lastFps || null), JSON.stringify(g.achievements || null),
+    JSON.stringify(g.achievements || null),
     g.achievementsSummary?.unlocked ?? '', g.achievementsSummary?.total ?? '',
-    g.achievementsUnlocked ?? '', g.achievementsTotal ?? '',
     achError(g) || '', gamePageAchError,
     gamePageAchLoadingId === g.id ? 1 : 0,
     dlcs.map(x => `${x.name}:${x.installed}`).join(','),
     state.activeGameId || '', state.accounts?.steam?.connected ? 1 : 0,
+    state.fpsPermission?.needed ? 1 : 0, state.fpsPermission?.message || '',
     lastPlayedMs(g)].join('|');
   if (key === lastGamePageKey && !gamePageJustOpened) return;
   lastGamePageKey = key;
@@ -1330,10 +1518,7 @@ function renderGamePage(g) {
   const accHours = fmtMinutes(g.accountPlaytimeMinutes);
   const running = state.activeGameId === g.id;
   const logo = g.logo || (g.logoCandidates || [])[0] || '';
-  const desc = g.description || g.shortDescription || g.about || '';
-  const genres = Array.isArray(g.genres) ? g.genres.join(' · ') : (g.genres || '');
-  const release = g.releaseDate || g.releaseYear || '';
-  const metaBits = [genres, g.developer, release].filter(Boolean);
+  const desc = g.description || '';
   // Sem banner: gradiente próprio do jogo atrás da página inteira.
   const page = $('gamePage');
   if (artUrls(g, 'hero').length) page.style.background = '';
@@ -1347,13 +1532,13 @@ function renderGamePage(g) {
     <div class="gpTop"><button id="gpBackBtn" class="gpBack">${ico('back')} Voltar</button></div>
     <section class="gpHero">
       <div class="gpHeroMain">
-        ${logo ? `<img class="gpLogo" id="gpLogo" src="${esc(logo)}" alt="${esc(g.name)}">`
-               : `<h1 class="gpTitle">${esc(g.name)}</h1>`}
+        ${logo ? `<img class="gpLogo" id="gpLogo" src="${esc(logo)}" alt="${esc(displayName(g))}">`
+               : `<h1 class="gpTitle">${nameHtml(g)}</h1>`}
         <div class="badges"><span class="badge">${sourceName(g.source)}</span>
           ${isInstalled(g) ? '' : '<span class="badge warn">Não instalado</span>'}
           ${g.sizeBytes ? `<span class="badge">${(g.sizeBytes / 1e9).toFixed(1).replace('.', ',')} GB</span>` : ''}
           ${running ? '<span class="badge"><span class="liveDot"></span>em sessão</span>' : ''}
-          ${metaBits.map(m => `<span class="badge">${esc(m)}</span>`).join('')}</div>
+</div>
         ${desc ? `<p class="gpDesc">${esc(desc)}</p>` : ''}
         <div class="gpActions">
           <button class="primary gpPlay" id="gpPlayBtn">${primaryLabel(g)}</button>
@@ -1378,6 +1563,7 @@ function renderGamePage(g) {
         ${achievementsHtml(g, 'gpAchBtn', { full: true })}
       </section>
       <div class="gpSide">
+        ${fpsPermHtml()}
         ${sessionSectionHtml(g)}
         ${dlcHtml(g)}
       </div>
@@ -1393,7 +1579,7 @@ function renderGamePage(g) {
   const logoImg = $('gpLogo');
   if (logoImg) logoImg.onerror = () => {
     const h = document.createElement('h1');
-    h.className = 'gpTitle'; h.textContent = g.name;
+    h.className = 'gpTitle'; h.textContent = displayName(g);
     logoImg.replaceWith(h);
   };
   if (gamePageJustOpened) {
