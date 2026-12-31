@@ -7,7 +7,7 @@ body{font-family:"Segoe UI",system-ui,sans-serif;color:#f4f6ff;background:#07081
   transition:opacity .75s ease;will-change:opacity}
 .bgLayer.on{opacity:.92}
 #bgShade{position:fixed;inset:0;background:linear-gradient(90deg,rgba(5,6,18,.82) 0%,rgba(5,6,18,.35) 46%,rgba(5,6,18,.18) 70%),linear-gradient(180deg,rgba(5,6,18,.55),transparent 30%,transparent 52%,rgba(5,6,18,.92) 100%);z-index:0}
-header,nav,main,footer,#empty{position:relative;z-index:1}
+header,nav,main,#empty{position:relative;z-index:1}
 header{flex:0 0 auto;height:78px;display:flex;justify-content:space-between;align-items:center;gap:16px;padding:14px 34px 8px;flex-wrap:nowrap}
 /* Abas com pílula que desliza */
 #tabs{position:relative;display:flex;gap:8px;align-items:center;padding:4px}
@@ -84,37 +84,33 @@ input:focus{border-color:#8fd3ff;box-shadow:0 0 0 3px rgba(80,160,255,.25)}
 .tile.selected,.tile.selected:hover{width:158px;height:158px;border-color:#fff;z-index:4;
   box-shadow:0 0 0 3px rgba(140,200,255,.55),0 30px 60px rgba(0,0,0,.7),0 0 42px rgba(120,190,255,.35)}
 .tile .fav,.gcard .fav{position:absolute;top:7px;right:7px;background:rgba(0,0,0,.55);border-radius:999px;padding:2px 7px;font-size:12px;z-index:4}
-.tile .achMini{position:absolute;left:0;right:0;bottom:0;height:5px;background:rgba(0,0,0,.5);z-index:4}
-.achMini i{display:block;height:100%;background:linear-gradient(90deg,#ffd76a,#ffb03a);transform-origin:left;animation:barGrow .8s var(--ease)}
 @keyframes barGrow{from{transform:scaleX(0)}}
-.placeholder{height:100%;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px;padding:12px;text-align:center}
-.placeholder b{font-size:34px}.placeholder span{font-weight:700;font-size:13px;overflow-wrap:anywhere;line-height:1.25}
+.placeholder{height:100%;position:relative;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;padding:14px;text-align:left}
+.placeholder::before{content:"";position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.14) 48%,transparent 62%)}
+.placeholder::after{content:"";position:absolute;left:0;right:0;bottom:0;height:55%;pointer-events:none;
+  background:linear-gradient(180deg,transparent,rgba(4,5,18,.55))}
+.phInitials{position:absolute;top:6%;left:10px;font-size:64px;font-weight:900;letter-spacing:-.04em;
+  color:rgba(255,255,255,.28);text-shadow:0 8px 30px rgba(0,0,0,.35);line-height:1}
+.phName{position:relative;z-index:1;font-weight:800;font-size:15px;line-height:1.25;overflow-wrap:anywhere;
+  text-shadow:0 3px 16px rgba(0,0,0,.8)}
+.tile .phInitials{font-size:40px}.tile .phName{font-size:12px}
+.gcard .phInitials{font-size:84px}.gcard .phName{font-size:19px}
+#confirmCover .phInitials{font-size:38px}#confirmCover .phName{font-size:12px}
 .notice{margin:2px 6px 0;color:#d7defc;font-size:13px;text-shadow:0 1px 10px rgba(0,0,0,.8)}
 #recentNotice{flex:0 0 auto;height:22px;line-height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #recentNotice[hidden]{display:block;visibility:hidden}
 #bottomStack{flex:0 0 auto;margin-top:auto}
-#heroInfo{height:clamp(248px,40vh,372px);display:flex;flex-direction:column;justify-content:flex-end;padding:10px 6px 22px;max-width:760px;overflow:hidden}
+#heroInfo{height:clamp(216px,36vh,330px);display:flex;flex-direction:column;justify-content:flex-end;padding:10px 6px 22px;max-width:760px;overflow:hidden}
 #heroInfo.swap>*{animation:heroIn .5s var(--ease) both}
 #heroInfo.swap>*:nth-child(2){animation-delay:.05s}#heroInfo.swap>*:nth-child(3){animation-delay:.1s}
-#heroInfo.swap>*:nth-child(4){animation-delay:.15s}#heroInfo.swap>*:nth-child(5){animation-delay:.2s}
+#heroInfo.swap>*:nth-child(4){animation-delay:.15s}
 @keyframes heroIn{from{opacity:0}}
 #heroInfo .logoImg{max-width:min(440px,80%);max-height:96px;object-fit:contain;object-position:left bottom;display:block;filter:drop-shadow(0 10px 28px rgba(0,0,0,.65));margin-bottom:12px}
 #heroInfo h2{margin:0;font-size:clamp(38px,5.4vw,66px);line-height:1.08;letter-spacing:.01em;text-shadow:0 6px 34px rgba(0,0,0,.75);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #heroInfo .heroMeta{margin:12px 0 0;height:24px;line-height:24px;color:#e6ebff;font-size:16px;text-shadow:0 2px 14px rgba(0,0,0,.85);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#heroInfo .achSlot{height:36px;display:flex;align-items:center}
-#heroInfo .achSlot .achProg{margin:0;width:100%}
 #heroInfo .heroActions{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
 #heroInfo .heroActions .primary{font-size:18px;padding:13px 34px}
-/* Continuar jogando */
-#continueBox{height:98px;overflow:hidden;margin:0 6px 6px;max-width:760px;background:rgba(10,13,36,.66);border:1px solid rgba(255,215,106,.45);
-  border-radius:18px;padding:12px 16px;backdrop-filter:blur(14px);cursor:pointer;position:relative;overflow:hidden;
-  transition:transform .3s var(--ease),box-shadow .3s;animation:heroIn .5s var(--ease)}
-#continueBox:hover{transform:scale(1.012);box-shadow:0 0 0 1px rgba(255,215,106,.35),0 14px 38px rgba(0,0,0,.55)}
-#continueBox[hidden]{display:none}
-#continueBox .cbTitle{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#ffd76a;font-weight:700}
-#continueBox .cbName{font-size:19px;font-weight:700;margin:2px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#continueBox .cbTodos{color:#d7defc;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#continueBox .cbTodos span{display:inline-block;background:rgba(255,255,255,.1);border-radius:999px;padding:2px 9px;margin:2px 4px 0 0}
 /* Progresso de conquistas */
 .achProg{display:flex;align-items:center;gap:10px;margin:8px 0;max-width:420px}
 .achBar{flex:1;height:9px;border-radius:999px;background:rgba(255,255,255,.16);overflow:hidden}
@@ -134,8 +130,6 @@ input:focus{border-color:#8fd3ff;box-shadow:0 0 0 3px rgba(80,160,255,.25)}
 .stat b{display:block;font-size:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.stat span{font-size:11px;color:#b9c2e8}
 section.box{border-top:1px solid rgba(255,255,255,.14);padding-top:14px;margin-top:14px}
 section.box h3{margin:0 0 10px}
-.todo{display:flex;gap:8px;align-items:center;padding:7px 0}.todo span{flex:1;overflow-wrap:anywhere}.todo.done span{text-decoration:line-through;color:#93a0cf}
-.todo button{padding:4px 9px}.addTodo{display:flex;gap:8px}.addTodo input{flex:1}
 .stat b.smallVal{font-size:13px;line-height:1.65;letter-spacing:-.01em}
 /* Motivo exato (backend) de conquistas indisponíveis, em vez de "—" mudo */
 .achReason{color:#ffd9a0;background:rgba(255,176,58,.13);border:1px solid rgba(255,176,58,.45);
@@ -176,19 +170,15 @@ section.box h3{margin:0 0 10px}
 .gcard img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .5s var(--ease),filter .3s}
 .gcard:hover img{transform:scale(1.05)}
 .gcard.selected .cover{border-color:#fff;box-shadow:0 0 0 3px rgba(140,200,255,.55),0 26px 54px rgba(0,0,0,.65),0 0 38px rgba(120,190,255,.3)}
-.gcard .meta{margin-top:9px;height:66px;overflow:hidden}
+.gcard .meta{margin-top:9px;height:46px;overflow:hidden}
 .gcard .name{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 2px 12px rgba(0,0,0,.8)}
 .gcard .sub{color:#c6cfef;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.gcard .achProg{margin:6px 0 0;max-width:none}
-.gcard .achBar{height:5px}
-.gcard .achProg b{font-size:11px}
 /* Não instalado: dessaturado + selo */
 .notInstalled img{filter:saturate(.3) brightness(.72)}
 .notInstalled:hover img{filter:saturate(.65) brightness(.9)}
 .installBadge{position:absolute;left:8px;top:8px;z-index:4;background:rgba(8,10,28,.78);color:#ffd9a0;
   border:1px solid rgba(255,176,58,.6);border-radius:999px;padding:3px 9px;font-size:11px;font-weight:700}
 #empty{margin:40px 34px;max-width:560px;background:rgba(10,12,34,.72);border:1px solid rgba(255,255,255,.16);border-radius:20px;padding:24px;animation:viewIn .45s var(--ease)}
-footer{flex:0 0 auto;height:38px;padding:8px 34px 14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#aeb9e4;font-size:12px;text-shadow:0 1px 10px rgba(0,0,0,.8)}
 /* Modal: fade + scale bem leve, fundo escurece suave */
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center;z-index:5;padding:18px;animation:fadeIn .3s ease}
 .modal[hidden]{display:none}
@@ -248,7 +238,7 @@ footer{flex:0 0 auto;height:38px;padding:8px 34px 14px;white-space:nowrap;overfl
   #row{scroll-behavior:auto}.shine::after,button.primary::after,.tile.selected::after,
   .gcard.selected .cover::after,#tabPill::after{display:none}
   button:hover,button.primary:hover,#tabs button:hover,.gcard:hover,
-  #continueBox:hover,.tile:hover img,.gcard:hover img{transform:none}
+  .tile:hover img,.gcard:hover img{transform:none}
 }
 
 /* ---- Menu de contexto (botão direito) ---- */
@@ -282,5 +272,74 @@ button.danger:hover{background:rgba(255,90,90,.18)}
 .confirmTexts h2{margin:0 0 8px;font-size:23px;overflow-wrap:anywhere}
 .confirmTexts p{margin:0;line-height:1.45}
 .confirmActions{margin-top:20px}
-.gameCard{width:min(640px,100%)}
-.gameCard h2{margin:0 0 4px;font-size:26px;overflow-wrap:anywhere}
+
+/* ---- Página do jogo (clique esquerdo / Enter) ---- */
+/* Banner grande de fundo = layers hero em tela cheia; a página rola
+   por cima com fade suave ao abrir, sem salto nem quique. */
+#gamePage{flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-width:none;
+  padding:2px 34px 34px}
+#gamePage::-webkit-scrollbar{display:none}
+#gamePage[hidden]{display:none}
+#gamePage.pageIn #gamePageBody{animation:pageIn .5s var(--ease)}
+@keyframes pageIn{from{opacity:0;transform:translateY(10px)}}
+#gamePageBody{max-width:1280px;margin:0 auto}
+.gpTop{display:flex;padding:6px 0 2px}
+.gpBack{font-weight:700;padding:9px 20px}
+.gpHero{display:flex;gap:34px;align-items:flex-end;min-height:clamp(300px,46vh,470px);
+  padding:18px 2px 26px}
+.gpHeroMain{flex:1;min-width:0}
+.gpLogo{max-width:min(560px,86%);max-height:150px;object-fit:contain;object-position:left bottom;
+  display:block;filter:drop-shadow(0 14px 36px rgba(0,0,0,.7));margin-bottom:16px}
+.gpTitle{margin:0 0 14px;font-size:clamp(42px,6vw,76px);line-height:1.05;letter-spacing:.01em;
+  text-shadow:0 8px 40px rgba(0,0,0,.8);overflow-wrap:anywhere}
+.gpHero .badges{margin:0 0 14px}
+.gpDesc{max-width:680px;margin:0 0 6px;color:#e6ebff;font-size:16px;line-height:1.55;
+  text-shadow:0 2px 16px rgba(0,0,0,.85)}
+.gpActions{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:20px}
+.gpActions .gpPlay{font-size:20px;padding:15px 46px}
+.gpCover{flex:0 0 auto;width:176px;aspect-ratio:2/3;border-radius:18px;overflow:hidden;position:relative;
+  border:2px solid rgba(255,255,255,.35);
+  box-shadow:0 30px 64px rgba(0,0,0,.72),0 0 44px rgba(120,190,255,.22)}
+.gpCover img{width:100%;height:100%;object-fit:cover;display:block}
+.gpCover .placeholder{height:100%}
+.gpStats{grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:4px 0 6px}
+.gpStats .stat{background:rgba(9,11,30,.62);border:1px solid rgba(255,255,255,.14);
+  border-radius:16px;padding:14px 16px;backdrop-filter:blur(14px)}
+.gpStats .stat b{font-size:23px}
+.gpStats .stat span{font-size:12px}
+.gpGrid{display:grid;grid-template-columns:minmax(0,1fr) 368px;gap:22px;align-items:start;margin-top:8px}
+.gpGrid section.box,.gpSide section.box{background:rgba(9,11,30,.62);border:1px solid rgba(255,255,255,.15);
+  border-radius:22px;padding:20px;backdrop-filter:blur(16px);margin-top:0}
+.gpSide{display:flex;flex-direction:column;gap:22px;min-width:0}
+.gpSectionHead{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.gpSectionHead h3{margin:0}
+.gpAchCount{color:#ffd76a;font-weight:800}
+.gpAchBox .achProg{max-width:none;margin:14px 0 16px}
+.gpAchBox .achBar{height:11px}
+.achCount{color:#ffd76a;font-weight:800;text-shadow:0 1px 10px rgba(0,0,0,.8)}
+.gpAchGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px}
+.achCard{display:flex;gap:13px;align-items:center;padding:12px 14px;border-radius:16px;min-width:0;
+  background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);
+  transition:transform .3s var(--ease),background .25s,border-color .25s}
+.achCard:hover{transform:scale(1.015);background:rgba(255,255,255,.1)}
+.achCard.unlocked{border-color:rgba(255,215,106,.42);
+  background:linear-gradient(150deg,rgba(255,215,106,.13),rgba(255,255,255,.05))}
+.achCard.locked{opacity:.58}
+.achCard img{width:56px;height:56px;border-radius:12px;flex:0 0 auto;object-fit:cover;
+  box-shadow:0 8px 22px rgba(0,0,0,.5)}
+.achCard.locked img{filter:grayscale(.85) brightness(.8)}
+.achCard div{min-width:0}
+.achCard b,.achCard p{margin:0;overflow-wrap:anywhere}
+.achCard p{color:#b9c2e8;font-size:13px;line-height:1.4;margin-top:2px}
+.achCard .achWhen{color:#ffd76a;font-size:12px;font-weight:600}
+.achIcoFallback{flex:0 0 auto;width:56px;height:56px;border-radius:12px;display:flex;
+  align-items:center;justify-content:center;font-size:26px;background:rgba(255,255,255,.09)}
+.ach .achIcoFallback{width:38px;height:38px;font-size:18px;border-radius:8px}
+.ach .achWhen{color:#ffd76a;font-size:11px;font-weight:600}
+.achActions{margin-top:16px}
+.dlcArt{width:44px;height:26px;object-fit:cover;border-radius:6px;flex:0 0 auto}
+@media(max-width:980px){
+  .gpGrid{grid-template-columns:minmax(0,1fr)}
+  .gpCover{display:none}
+  .gpHero{min-height:clamp(240px,38vh,360px)}
+}
