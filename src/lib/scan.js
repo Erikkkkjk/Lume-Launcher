@@ -213,7 +213,7 @@ function gameFolderCandidate(root, folderName, removed = []) {
 // Escolhe o exe principal numa listagem [{name,size}] da pasta do jogo.
 // Exe pequeno (<512KB) que não casa com o nome é descartado (ajudante);
 // tamanho desconhecido não descarta (listagem pode não ter stat).
-function pickExe(files, gameName) {
+function pickExe(files, gameName, opts = {}) {
   const target = normalizeName(gameName).replace(/ /g, '');
   const scored = (files || []).filter(f => /\.exe$/i.test(f.name))
     .map(f => {
@@ -230,7 +230,9 @@ function pickExe(files, gameName) {
     })
     .filter(f => !HARD_BAD_EXE.test(f.name)
       && !(SOFT_BAD_EXE.test(f.name) && normalizeName(path.win32.basename(f.name, '.exe')).replace(/ /g, '') !== target)
-      && !(typeof f.size === 'number' && f.size < 512 * 1024 && !f.nameMatch))
+      // Relaxado (pasta de downloads do Hydra): exe pequeno/genérico
+      // vale; instalador/redistribuível/ajudante continua fora acima.
+      && !(!opts.relaxed && typeof f.size === 'number' && f.size < 512 * 1024 && !f.nameMatch))
     .sort((a, b) => b.score - a.score);
   return scored.length ? scored[0] : null;
 }
@@ -327,7 +329,8 @@ const ENGINE_FILE = /^(unityplayer\.dll|gameassembly\.dll|steam_api(64)?\.dll|st
 // Pontua uma pasta candidata a jogo a partir da listagem (recursiva
 // rasa) dela. files: [{name,size,rel}] rel = caminho relativo com \.
 // Devolve {isGame, score, signals, exe, sizeBytes, name}.
-function scoreGameFolder({ folderName, files = [], dirs = [], parentName = '' } = {}) {
+function scoreGameFolder({ folderName, files = [], dirs = [], parentName = '',
+  relaxed = false, hydraFolder = false } = {}) {
   const name = cleanGameFolderName(folderName);
   const signals = [];
   if (!name || isBadFolder(folderName) || isContainerFolderName(folderName)
@@ -341,7 +344,7 @@ function scoreGameFolder({ folderName, files = [], dirs = [], parentName = '' } 
     return { isGame: false, score: 0, signals: ['biblioteca-steam'], exe: null, sizeBytes: null, name };
   }
   const exes = files.filter(f => /\.exe$/i.test(f.name));
-  const exe = pickExe(exes, name);
+  const exe = pickExe(exes, name, { relaxed: relaxed || hydraFolder });
   if (!exe) return { isGame: false, score: 0, signals: ['sem-exe-valido'], exe: null, sizeBytes: null, name };
   const rootExeMatch = exes.some(f => !(f.rel || '').includes('\\')
     && exeNameMatch(normalizeName(path.win32.basename(f.name, '.exe')).replace(/ /g, ''), name));
@@ -389,11 +392,16 @@ function scoreGameFolder({ folderName, files = [], dirs = [], parentName = '' } 
   const inContainer = isContainerFolderName(parentName)
     || /^(games|jogos|game|hydra)$/i.test(String(parentName || ''));
   if (inContainer) { score += 10; signals.push('pasta-de-jogos'); }
-  const threshold = inContainer ? 45 : 55;
-  const strong = nameMatch || hasEngine || rpgMaker;
+  if (hydraFolder) signals.push('hydra-downloads');
+  // Relaxado = dentro da pasta de downloads do Hydra (config dele):
+  // todo subdiretório com executável válido é jogo — instalador,
+  // redistribuível e ajudante já morreram no pickExe/NOT_GAME acima.
+  const isRelaxed = relaxed || hydraFolder;
+  const threshold = isRelaxed ? 0 : (inContainer ? 45 : 55);
+  const strong = isRelaxed || nameMatch || hasEngine || rpgMaker;
   // Fora de pasta de jogos, nome+tamanho não bastam (utilitário também
   // tem exe homônimo): exige dado/engine/muitos arquivos/tamanho grande.
-  const corroborated = inContainer || hasEngine || rpgMaker
+  const corroborated = isRelaxed || inContainer || hasEngine || rpgMaker
     || dataFiles.length > 0 || files.length >= 10
     || sizeBytes >= 100 * 1024 * 1024;
   return { isGame: score >= threshold && strong && corroborated, score,
@@ -440,8 +448,211 @@ function collectFolderFiles(fsImpl, dir) {
   walk(dir, '', 0);
   return { files, dirs };
 }
-// Varredura ampla: discos (1º nível exceto sistema, descendo até o 3º
-// nível) + %USERPROFILE%\Games|Jogos. Devolve candidatos no formato de
+// ---------- Hydra Launcher: pasta de downloads pela config (v0.4.6) ----------
+// O Hydra (Electron, %APPDATA%\hydralauncher; antigo %APPDATA%\hydra)
+// guarda preferências no LevelDB dele (hydra-db/*.log|*.ldb, Local
+// Storage\leveldb) e/ou JSON de config. Só leitura, e SÓ extraímos
+// caminhos de download (downloadsPath/downloadPath/defaultDownloadPath
+// e variantes) — nada de auth/token é lido nem devolvido.
+const HYDRA_DOWNLOAD_KEYS = /^(downloads?path|defaultdownloads?path|downloads?directory|defaultdownloads?directory|downloads?folder|defaultdownloads?folder|downloads?paths|downloadspaths)$/i;
+function validWindowsFolderPath(p) {
+  const s = String(p || '').trim().replace(/\//g, '\\').replace(/\\+$/, '');
+  if (s.length < 4 || /[<>"|?*\r\n]/.test(s)) return '';
+  if (/\.(exe|zip|rar|7z|iso|msi|dll|json|log)$/i.test(s)) return '';
+  if (/^[a-z]:\\[^\\]/i.test(s)) return s; // C:\pasta (raiz sozinha, não)
+  if (/^\\\\[^\\]+\\[^\\]+/.test(s)) return s; // UNC \\servidor\share\...
+  return '';
+}
+function unescapeConfigString(raw) {
+  const s = String(raw || '');
+  try { return JSON.parse(`"${s.replace(/"/g, '\\"')}"`); }
+  catch { return s.replace(/\\\\/g, '\\').replace(/\\\//g, '/'); }
+}
+// Extração pura e testável: JSON (objeto aninhado/array) ou texto
+// legível de LevelDB/log com "chave":"valor" (barras escapadas ou não).
+function extractHydraDownloadPaths(text) {
+  const s = String(text || '');
+  const found = []; // {p, rank}: downloadsPath vence defaultDownloadPath
+  const rankOf = key => (/^default/i.test(key || '') ? 2
+    : /path/i.test(key || '') ? 0 : 1);
+  const add = (v, key) => {
+    const p = validWindowsFolderPath(v);
+    if (p && !found.some(x => x.p.toLowerCase() === p.toLowerCase())) {
+      found.push({ p, rank: rankOf(key), at: found.length });
+    }
+  };
+  // JSON puro: anda o objeto procurando as chaves (qualquer nível).
+  try {
+    const walkJson = node => {
+      if (!node || typeof node !== 'object') return;
+      for (const [k, v] of Object.entries(node)) {
+        if (HYDRA_DOWNLOAD_KEYS.test(k)) {
+          if (typeof v === 'string') add(v, k);
+          else if (Array.isArray(v)) v.forEach(x => { if (typeof x === 'string') add(x, k); });
+        }
+        walkJson(v);
+      }
+    };
+    walkJson(JSON.parse(s));
+  } catch { /* texto/LevelDB: regex abaixo */ }
+  // Texto: "downloadsPath":"D:\\Hydra\\Downloads" / downloadPath = '...'
+  const re = /(?<![A-Za-z])["']?(downloads?path|defaultdownloads?path|downloads?directory|defaultdownloads?directory|downloads?folder|defaultdownloads?folder)["']?\s*[:=]\s*["']((?:\\.|[^"'\\])*)["']/gi;
+  let m;
+  while ((m = re.exec(s))) add(unescapeConfigString(m[2]), m[1]);
+  // Array em texto: "downloadsPaths":["D:\\A","E:\\B"]
+  const arrRe = /(?<![A-Za-z])["']?(downloads?paths)["']?\s*[:=]\s*\[([^\]]*)\]/gi;
+  while ((m = arrRe.exec(s))) {
+    for (const q of m[2].matchAll(/["']((?:\\.|[^"'\\])*)["']/g)) {
+      add(unescapeConfigString(q[1]), m[1]);
+    }
+  }
+  return found.sort((a, b) => a.rank - b.rank || a.at - b.at).map(x => x.p);
+}
+function hydraConfigDirs(env = {}) {
+  const e = typeof env === 'string' ? { USERPROFILE: env } : (env || {});
+  const dirs = [];
+  const add = (...parts) => { if (parts.every(Boolean)) dirs.push(path.win32.join(...parts)); };
+  for (const base of [e.APPDATA, e.LOCALAPPDATA]) {
+    for (const name of ['hydralauncher', 'hydra', 'Hydra']) add(base, name);
+  }
+  if (e.USERPROFILE) {
+    add(e.USERPROFILE, 'AppData', 'Roaming', 'hydralauncher');
+    add(e.USERPROFILE, 'AppData', 'Roaming', 'hydra');
+    add(e.USERPROFILE, 'AppData', 'Local', 'hydralauncher');
+  }
+  return [...new Set(dirs.map(d => d.toLowerCase()))]
+    .map(lower => dirs.find(d => d.toLowerCase() === lower));
+}
+// Lê (só leitura, tetos de tamanho) config/preferências/LevelDB do
+// Hydra e devolve só os caminhos de download achados.
+function readHydraDownloadPaths(env = {}, fsImpl = fs, opts = {}) {
+  const out = [];
+  let budget = opts.maxTotalBytes || 32 * 1024 * 1024;
+  const skipName = /(auth|token|credential|session|cookies?|password)/i;
+  const visit = (dir, depth) => {
+    if (depth > 2 || budget <= 0) return;
+    for (const e of listDirSafe(fsImpl, dir).slice(0, 300)) {
+      const name = typeof e === 'string' ? e : e.name;
+      if (!name || skipName.test(name)) continue;
+      const full = path.win32.join(dir, name);
+      if (entryIsDir(e)) {
+        if (/^(cache|code cache|gpucache|shadercache|crashpad|blob_storage|service worker|session storage)$/i.test(name)) continue;
+        // Só desce onde config/preferência mora.
+        if (/^(hydra-db|leveldb|local storage|config|preferences|settings)$/i.test(name)
+          || depth === 0) visit(full, depth + 1);
+        continue;
+      }
+      if (!/\.(json|log|ldb|sst)$/i.test(name)) continue;
+      const size = statSize(fsImpl, full);
+      if (size > 16 * 1024 * 1024 || size > budget) continue;
+      budget -= Math.max(size, 1);
+      let text = '';
+      try { text = String(fsImpl.readFileSync(full, 'latin1')); } catch { continue; }
+      if (!/downloads?(path|directory|folder)/i.test(text)) continue;
+      for (const p of extractHydraDownloadPaths(text)) {
+        if (!out.some(x => x.toLowerCase() === p.toLowerCase())) out.push(p);
+      }
+    }
+  };
+  for (const dir of hydraConfigDirs(env)) visit(dir, 0);
+  return out;
+}
+// Pastas candidatas do Hydra: config dele primeiro, depois os padrões
+// (%USERPROFILE%\Downloads\Hydra, <disco>:\Hydra, <disco>:\Downloads\Hydra).
+// env pode ser o objeto de ambiente ou só o home (string).
+function hydraCandidateFolders(env = {}, fsImpl = fs, opts = {}) {
+  const e = typeof env === 'string' ? { USERPROFILE: env } : (env || {});
+  const out = [];
+  const add = p => {
+    const s = String(p || '').replace(/\\+$/, '');
+    if (s && !out.some(x => x.toLowerCase() === s.toLowerCase())) out.push(s);
+  };
+  if (opts.includeConfig !== false) {
+    try { readHydraDownloadPaths(e, fsImpl, opts).forEach(add); } catch { /* sem config */ }
+  }
+  const profile = e.USERPROFILE || e.UserProfile || '';
+  if (profile) {
+    add(path.win32.join(profile, 'Downloads', 'Hydra'));
+    add(path.win32.join(profile, 'Hydra'));
+  }
+  for (const d of opts.drives || ['C', 'D', 'E', 'F']) {
+    add(`${d}:\\Hydra`);
+    add(`${d}:\\Downloads\\Hydra`);
+  }
+  return out;
+}
+function makeScanCandidate(dir, scored, extraSignals = []) {
+  const exePath = scored.exe.path
+    || path.win32.join(dir, scored.exe.rel || scored.exe.name);
+  const signals = [...new Set([...(scored.signals || []), ...extraSignals])];
+  return {
+    id: `scan:${exePath.toLowerCase()}`, source: 'scan', appid: '',
+    name: scored.name, type: '', isDlc: false, parentAppid: '',
+    installed: true, accountPlaytimeMinutes: null,
+    installLocation: dir, executable: exePath, launchUri: '',
+    cover: '', header: '', hero: '', capsule: '', logo: '', icon: '',
+    coverCandidates: [], heroCandidates: [], headerCandidates: [],
+    logoCandidates: [], iconCandidates: [],
+    sizeBytes: scored.sizeBytes, lastPlayedUnix: null,
+    signals, scanScore: scored.score,
+    confidence: signals.includes('hydra-downloads') || scored.score >= 75
+      ? 'high' : 'medium',
+  };
+}
+// Varre a pasta de downloads do Hydra INTEIRA (sinais relaxados):
+// todo subdiretório com executável válido entra; instalador,
+// redistribuível, ajudante e programa conhecido continuam fora.
+// Desce até 3 níveis (categoria\jogo, jogo\versão) sem entrar em
+// jogo já aceito nem em pasta de dados.
+function scanHydraFolders(opts = {}) {
+  const env = opts.env || process.env;
+  const fsImpl = opts.fsImpl || fs;
+  const removed = opts.removed || [];
+  const maxCandidates = opts.maxCandidates || 300;
+  const known = new Set((opts.knownPaths || [])
+    .map(p => String(p).toLowerCase().replace(/\\+$/, '')));
+  const seenExe = opts.seenExe || new Set();
+  const folders = opts.folders || opts.hydraFolders
+    || hydraCandidateFolders(env, fsImpl, { drives: opts.drives });
+  const out = [];
+  let dirsVisited = 0;
+  const consider = (dir, folderName, parentName) => {
+    const { files, dirs } = collectFolderFiles(fsImpl, dir);
+    const scored = scoreGameFolder({ folderName, files, dirs, parentName,
+      relaxed: true, hydraFolder: true });
+    if (!scored.isGame || !scored.exe) return false;
+    const cand = makeScanCandidate(dir, scored);
+    const key = cand.executable.toLowerCase();
+    if (seenExe.has(key) || known.has(dir.toLowerCase().replace(/\\+$/, ''))) return true;
+    if (isRemoved(cand, removed)) return true;
+    seenExe.add(key);
+    out.push(cand);
+    return true;
+  };
+  const walk = (dir, depth, parentName) => {
+    if (dirsVisited++ > 3000 || out.length >= maxCandidates) return;
+    for (const e of listDirSafe(fsImpl, dir).slice(0, 500)) {
+      if (!entryIsDir(e) || !e.name) continue;
+      const name = e.name;
+      const full = path.win32.join(dir, name);
+      if (/^(steamapps|epic games)$/i.test(name)) continue;
+      if (!isContainerFolderName(name) && consider(full, name, parentName)) continue;
+      if (depth >= 3) continue;
+      if (isBadFolder(name) && !isContainerFolderName(name)) continue;
+      if (SKIP_DESCEND.test(name)) continue;
+      walk(full, depth + 1, name);
+      if (out.length >= maxCandidates) return;
+    }
+  };
+  for (const root of folders) {
+    if (!root || isExcludedScanPath(root, env) && /appdata/i.test(root)) continue;
+    walk(String(root).replace(/\\+$/, ''), 1, path.win32.basename(String(root).replace(/\\+$/, '')));
+  }
+  return out;
+}
+// Varredura ampla: discos (1º nível exceto sistema, descendo 3-4
+// níveis) + %USERPROFILE%\Games|Jogos + pasta de downloads do Hydra
+// (config dele, sinais relaxados). Devolve candidatos no formato de
 // jogo scan (sem arte/appid: main busca pelo nome e casa appid).
 function scanDriveRoots(opts = {}) {
   const env = opts.env || process.env;
@@ -453,39 +664,35 @@ function scanDriveRoots(opts = {}) {
   const out = [], seenExe = new Set();
   let dirsVisited = 0;
   const consider = (dir, folderName, parentName) => {
-    // Gate rápido: sem exe na pasta nem numa subpasta imediata, nem
-    // coleta arquivos (a maioria das pastas do disco morre aqui).
-    const immediate = listDirSafe(fsImpl, dir);
-    const hasExeNear = immediate.some(e => !entryIsDir(e) && /\.exe$/i.test(e.name || ''))
-      || immediate.filter(entryIsDir).slice(0, 30).some(sub =>
-        listDirSafe(fsImpl, path.win32.join(dir, sub.name))
-          .some(e => !entryIsDir(e) && /\.exe$/i.test(e.name || '')));
-    if (!hasExeNear) return false;
+    // Gate rápido: sem exe na pasta nem a até 2 subpastas (layout
+    // Unreal Game\Binaries\Win64\jogo.exe), nem coleta arquivos
+    // (a maioria das pastas do disco morre aqui).
+    const hasExeNear = (cur, depth) => {
+      const entries = listDirSafe(fsImpl, cur);
+      if (entries.some(e => !entryIsDir(e) && /\.exe$/i.test(e.name || ''))) return true;
+      if (depth >= 2) return false;
+      return entries.filter(entryIsDir).slice(0, 30)
+        .some(sub => hasExeNear(path.win32.join(cur, sub.name), depth + 1));
+    };
+    if (!hasExeNear(dir, 0)) return false;
     const { files, dirs } = collectFolderFiles(fsImpl, dir);
     const scored = scoreGameFolder({ folderName, files, dirs, parentName });
     if (!scored.isGame || !scored.exe) return false;
-    const exePath = scored.exe.path || path.win32.join(dir, scored.exe.rel || scored.exe.name);
-    const key = exePath.toLowerCase();
+    const cand = makeScanCandidate(dir, scored);
+    const key = cand.executable.toLowerCase();
     if (seenExe.has(key) || known.has(dir.toLowerCase().replace(/\\+$/, ''))) return true;
-    const cand = {
-      id: `scan:${key}`, source: 'scan', appid: '', name: scored.name,
-      type: '', isDlc: false, parentAppid: '',
-      installed: true, accountPlaytimeMinutes: null,
-      installLocation: dir, executable: exePath, launchUri: '',
-      cover: '', header: '', hero: '', capsule: '', logo: '', icon: '',
-      coverCandidates: [], heroCandidates: [], headerCandidates: [],
-      logoCandidates: [], iconCandidates: [],
-      sizeBytes: scored.sizeBytes, lastPlayedUnix: null,
-      signals: scored.signals, scanScore: scored.score,
-      confidence: scored.score >= 75 ? 'high' : 'medium',
-    };
     if (isRemoved(cand, removed)) return true;
     seenExe.add(key);
     out.push(cand);
     return true;
   };
+  // 3-4 níveis (v0.4.6): C:\Biblioteca\Repacks\2024\Jogo e
+  // C:\Downloads\Hydra\Categoria\Jogo entram; o score forte e as
+  // exclusões de sistema/utilitário continuam valendo em qualquer
+  // profundidade (registro de desinstalação segue fora da varredura).
+  const maxDepth = opts.maxDepth || 4;
   const walk = (dir, depth, parentName) => {
-    if (dirsVisited++ > 5000 || out.length >= maxCandidates) return;
+    if (dirsVisited++ > (opts.maxDirs || 10000) || out.length >= maxCandidates) return;
     const folderName = path.win32.basename(dir.replace(/\\+$/, ''));
     if (depth >= 1) {
       if (isExcludedScanPath(dir, env) && !/\\(games|jogos)\\/i.test(dir)) return;
@@ -495,7 +702,7 @@ function scanDriveRoots(opts = {}) {
         if (isBadFolder(folderName) || SKIP_DESCEND.test(folderName)) return;
       }
     }
-    if (depth >= 3) return;
+    if (depth >= maxDepth) return;
     for (const e of listDirSafe(fsImpl, dir).slice(0, 500)) {
       if (!entryIsDir(e)) continue;
       const name = e.name;
@@ -504,6 +711,13 @@ function scanDriveRoots(opts = {}) {
       if (out.length >= maxCandidates) return;
     }
   };
+  // Pasta de downloads do Hydra primeiro (config dele + padrões),
+  // sinais relaxados; a varredura dos discos dedupe pelo exe.
+  if (opts.includeHydraFolders !== false) {
+    out.push(...scanHydraFolders({ env, fsImpl, removed, drives,
+      folders: opts.hydraFolders, knownPaths: opts.knownPaths,
+      maxCandidates, seenExe }));
+  }
   for (const d of drives) walk(`${d}:\\`, 0, '');
   const profile = env.USERPROFILE || '';
   if (profile) {
@@ -563,9 +777,16 @@ function replaceScanGames(previous, next, opts = {}) {
     // Aceita pasta conhecida OU candidato da varredura ampla com sinais
     // fortes registrados (scanDriveRoots) fora de pasta de sistema.
     // Sem sinais e fora de pasta conhecida = aleatório antigo: fora.
-    const strongScan = Array.isArray(g.signals) && g.signals.length > 0
-      && (g.confidence === 'high' || g.confidence === 'medium')
-      && !isExcludedScanPath(g.installLocation, opts.env || {});
+    // Pasta de downloads do Hydra pode ficar em Downloads do perfil
+    // (caminho excluído p/ varredura genérica): o sinal específico
+    // dela vale mesmo assim. AppData continua fora.
+    const hydraScan = Array.isArray(g.signals)
+      && g.signals.includes('hydra-downloads')
+      && !/\\appdata\\/i.test(String(g.installLocation || ''));
+    const strongScan = hydraScan
+      || (Array.isArray(g.signals) && g.signals.length > 0
+        && (g.confidence === 'high' || g.confidence === 'medium')
+        && !isExcludedScanPath(g.installLocation, opts.env || {}));
     if (!isUnderKnownGameFolder(g.installLocation, roots) && !strongScan) continue;
     if (isBadFolder(path.win32.basename(String(g.installLocation).replace(/\\+$/, '')))) continue;
     if (g.executable && isBadExe(path.win32.basename(g.executable))) continue;
@@ -598,4 +819,6 @@ module.exports = {
   isSystemFolderName, isContainerFolderName, isExcludedScanPath,
   scoreGameFolder, scanDriveRoots, collectFolderFiles,
   removedKey, isRemoved, dedupeGames,
+  extractHydraDownloadPaths, hydraConfigDirs, readHydraDownloadPaths,
+  hydraCandidateFolders, scanHydraFolders,
 };
