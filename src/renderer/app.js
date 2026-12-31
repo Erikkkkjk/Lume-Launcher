@@ -361,6 +361,7 @@ function render(dir = 0) {
     $('gridView').hidden = true;
     renderGamePage(pageGame);
     renderAccounts();
+    renderGameFolders();
     prevSelectedId = selectedId;
     return;
   }
@@ -385,6 +386,7 @@ function render(dir = 0) {
   if (isHome) renderHome(list, sel, recentFallback, rebuild, stagger);
   else renderGrid(list, sel, rebuild, stagger);
   renderAccounts();
+  renderGameFolders();
   prevSelectedId = selectedId;
 }
 // Atualiza seleção/vizinhos sem reconstruir o DOM (transição anima de fato).
@@ -520,8 +522,13 @@ function renderGrid(list, sel, rebuild, stagger) {
     wireCards($('grid'), 'grid');
   }
   paintSelection($('grid'));
+  // Diagnóstico discreto: quantos jogos vieram de cada fonte.
+  const c = state.sourceCounts || {};
+  const breakdown = tab === 'library' && (c.steam || c.epic || c.outside)
+    ? ` · Steam ${c.steam || 0} · Epic ${c.epic || 0} · conta ${c.account || 0} · fora das lojas ${c.outside || 0}`
+    : '';
   $('gridCount').textContent =
-    `${tab === 'favorite' ? 'Favoritos' : 'Biblioteca'} · ${list.length} ${list.length === 1 ? 'jogo' : 'jogos'}`;
+    `${tab === 'favorite' ? 'Favoritos' : 'Biblioteca'} · ${list.length} ${list.length === 1 ? 'jogo' : 'jogos'}${breakdown}`;
 }
 async function toggleFav(id) { await adopt(await callApi('toggleFavorite', 'game:favorite', id)); }
 async function setCover(id) {
@@ -860,6 +867,34 @@ async function accountAction(action, provider) {
   } catch (e) { toast(e.message || 'Não foi possível concluir. Tente de novo.'); }
   accountBusy = ''; accountBusyProvider = ''; renderAccounts();
 }
+// ---- Pastas de jogos do usuário (configurações + Biblioteca)
+let lastFoldersKey = '';
+function renderGameFolders() {
+  const el = $('gameFoldersList');
+  if (!el) return;
+  const folders = state.gameFolders || [];
+  const key = folders.join('|');
+  if (key === lastFoldersKey && el.innerHTML) return;
+  lastFoldersKey = key;
+  el.innerHTML = folders.length
+    ? folders.map(f => `<div class="folderRow"><span class="folderPath" title="${esc(f)}">${esc(f)}</span>
+        <button data-remove-folder="${esc(f)}">Remover</button></div>`).join('')
+    : '<p class="muted small">Nenhuma pasta adicionada — a busca automática continua valendo.</p>';
+  el.querySelectorAll('[data-remove-folder]').forEach(b => {
+    b.onclick = async () => {
+      toast('Removendo a pasta e atualizando a biblioteca…');
+      await adopt(await callApi('removeGameFolder', 'game:remove-folder',
+        b.dataset.removeFolder));
+    };
+  });
+}
+async function addGameFolder() {
+  toast('Escolha a pasta onde seus jogos estão…');
+  const res = await callApi('addGameFolder', 'game:add-folder');
+  if (await adopt(res)) {
+    toast(`${state.games.length} jogo(s) na biblioteca.`);
+  }
+}
 async function refresh(rescan) {
   if (rescan) return rescanLibrary();
   if (!window.launcher?.getState) return;
@@ -888,9 +923,11 @@ $('row').addEventListener('wheel', e => {
   if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { $('row').scrollLeft += e.deltaY; e.preventDefault(); }
 }, { passive: false });
 $('rescanBtn').onclick = rescanLibrary; // Atualizar mora na Biblioteca
+if ($('addFolderBtn')) $('addFolderBtn').onclick = addGameFolder;
+if ($('addFolderSettingsBtn')) $('addFolderSettingsBtn').onclick = addGameFolder;
 $('addBtn').onclick = async () => { await adopt(await callApi('addManual', 'game:add-manual')); };
 $('settingsBtn').onclick = async () => {
-  $('settingsModal').hidden = false; renderAccounts();
+  $('settingsModal').hidden = false; renderAccounts(); renderGameFolders();
   await refresh(false).catch(() => {}); // contas fresquinhas
 };
 $('closeSettingsBtn').onclick = () => $('settingsModal').hidden = true;
