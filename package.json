@@ -1,6 +1,6 @@
 {
   "name": "lume-game-launcher",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "description": "Launcher global de jogos para Windows (Steam, Epic e manual) estilo PS5",
   "main": "src/main.js",
   "author": "Lume",
@@ -60,6 +60,8 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
+      "shortcutName": "Lume Launcher",
+      "uninstallDisplayName": "Lume Launcher",
       "runAfterFinish": true
     }
   }
