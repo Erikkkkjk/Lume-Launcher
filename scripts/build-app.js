@@ -11,6 +11,13 @@
 //   tree-shaking remove o que o app não usa; electron e módulos do Node
 //   ficam externos). A estrutura de pastas é a mesma, então __dirname,
 //   preload e renderer continuam nos mesmos caminhos relativos.
+//   Detalhe que importa: o fonte é CommonJS (os testes fazem require) e
+//   o esbuild NÃO faz tree-shaking de CJS — cada lib viajaria inteira,
+//   incluindo exports que só os testes usam (~4 KB de gzip). Por isso o
+//   plugin abaixo reescreve, só dentro do bundle, os require relativos
+//   de topo e o module.exports final de cada lib para import/export ESM,
+//   que o esbuild poda de verdade. require de electron/Node/original-fs
+//   continua require (saída CJS), e o fonte em src/ não muda.
 // - JS do renderer: se a página carrega um único script local (sem script
 //   inline), ele vira bundle IIFE — isso renomeia também os nomes de topo
 //   (~2,8 KB a menos no app.js) sem mudar o comportamento, pois nada fora
@@ -19,7 +26,10 @@
 //   a arquivo (transform), que preserva os globais compartilhados.
 // - JS fora do renderer que não entrou em nenhum bundle (ex.: worker futuro
 //   carregado por caminho) também é minificado arquivo a arquivo, no mesmo
-//   caminho — nada some do pacote silenciosamente.
+//   caminho — nada some do pacote silenciosamente. Exceção: src/lib/*.js
+//   que nenhum entry importa fica FORA do pacote (lib só existe p/ ser
+//   importada; é o caso do catálogo adiado p/ v0.5.1) — com aviso alto
+//   na saída, nunca em silêncio.
 // - CSS via esbuild; HTML com minificação conservadora própria (comentários
 //   fora, espaços colapsados, <style>/<script> inline minificados; conteúdo
 //   de <pre>/<textarea> é preservado intacto).
@@ -39,6 +49,7 @@ const NODE_TARGET = 'node22';
 const WEB_TARGET = 'chrome134';
 
 const rows = []; // { file, before, after, how }
+const contents = []; // p/ estimar o gzip do payload
 function record(file, before, after, how) {
   rows.push({ file, before, after, how });
 }
@@ -46,6 +57,8 @@ function writeOut(rel, content) {
   const dest = path.join(outDir, rel);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.writeFileSync(dest, content);
+  contents.push({ rel: rel.split(path.sep).join('/'),
+    buf: Buffer.isBuffer(content) ? content : Buffer.from(content) });
   return Buffer.byteLength(content);
 }
 function walk(dir, base = dir) {
@@ -65,10 +78,15 @@ function minifyJs(code) {
   }).code.trimEnd();
 }
 function minifyCss(code) {
-  return esbuild.transformSync(code, {
+  const css = esbuild.transformSync(code, {
     loader: 'css', minify: true, charset: 'utf8', target: WEB_TARGET,
     legalComments: 'none',
   }).code.trimEnd();
+  // rgba(r,g,b,a) -> #rrggbbaa: mesmo visual (alfa arredondado p/ byte),
+  // ~600 bytes a menos no CSS minificado.
+  const hex = n => Math.round(n).toString(16).padStart(2, '0');
+  return css.replace(/rgba\((\d+),(\d+),(\d+),([\d.]+)\)/g,
+    (m, r, g, b, a) => `#${hex(+r)}${hex(+g)}${hex(+b)}${hex(parseFloat(a) * 255)}`);
 }
 
 // HTML: conservador de propósito. Protege pre/textarea/style/script com
@@ -96,6 +114,40 @@ function minifyHtml(html) {
   return html.replace(/\u0000(\d+)\u0000/g, (_, i) => stash[Number(i)]);
 }
 
+// Reescrita CJS -> ESM só p/ o bundle (ver cabeçalho). Só casa com os
+// padrões que o fonte usa de verdade, sempre no topo do arquivo:
+//   const { a, b } = require('./lib/x');  -> import { a, b } from './lib/x.js';
+//   const A = require('./lib/x');         -> import * as A from './lib/x.js';
+//   module.exports = { a, b: c }; (fim)   -> export { a, c as b };
+// Se um dia um require relativo aparecer fora desse padrão (dentro de
+// função, por exemplo), ele NÃO é reescrito e o esbuild volta a incluir
+// o módulo CJS inteiro — funciona, só fica maior; a estimativa acusa.
+const cjsToEsm = {
+  name: 'cjs-to-esm',
+  setup(build) {
+    build.onLoad({ filter: /\.js$/ }, args => {
+      if (!args.path.startsWith(srcDir + path.sep)) return null;
+      let code = fs.readFileSync(args.path, 'utf8');
+      code = code.replace(
+        /^const\s*\{([^}]*)\}\s*=\s*require\('(\.[^']+)'\);/gm,
+        (m, names, p) => `import {${names}} from '${p}.js';`);
+      code = code.replace(
+        /^const\s+([A-Za-z_$][\w$]*)\s*=\s*require\('(\.[^']+)'\);/gm,
+        (m, name, p) => `import * as ${name} from '${p}.js';`);
+      code = code.replace(/module\.exports\s*=\s*\{([\s\S]*?)\};?\s*$/m,
+        (m, body) => {
+          const parts = body.split(',').map(s => s.trim()).filter(Boolean)
+            .map(s => {
+              const alias = s.match(/^([A-Za-z_$][\w$]*)\s*:\s*([A-Za-z_$][\w$]*)$/);
+              return alias ? `${alias[2]} as ${alias[1]}` : s;
+            });
+          return `export { ${parts.join(', ')} };`;
+        });
+      return { contents: code, loader: 'js' };
+    });
+  },
+};
+
 async function bundleEntry(rel) {
   const result = await esbuild.build({
     entryPoints: [path.join(srcDir, rel)],
@@ -106,6 +158,14 @@ async function bundleEntry(rel) {
     minify: true,
     charset: 'utf8',
     legalComments: 'none',
+    plugins: [cjsToEsm],
+    // O pacote é só p/ Windows: dobrar process.platform remove os
+    // branches "não é Windows" do bundle (o fonte segue portátil).
+    define: { 'process.platform': '"win32"' },
+    // console.log do processo principal não aparece p/ o usuário (app
+    // gráfico, sem console) e o diagnóstico que importa já vai p/ o log
+    // de atualização em arquivo. Fora do pacote; o fonte mantém os logs.
+    pure: ['console.log'],
     // 'original-fs' é módulo interno do Electron (não existe no npm);
     // precisa ficar externo para o require funcionar no app empacotado.
     external: ['electron', 'original-fs'],
@@ -187,8 +247,14 @@ async function main() {
   const allFiles = walk(srcDir);
   const rendererBundles = rendererBundleCandidates(allFiles);
   const orphans = [];
+  const excludedLibs = [];
   for (const rel of allFiles) {
     if (bundled.has(rel)) continue; // já foi para dentro de um bundle
+    // Lib não importada por nenhum entry não viaja (ver cabeçalho).
+    if (rel.startsWith(`lib${path.sep}`) && rel.endsWith('.js')) {
+      excludedLibs.push(rel);
+      continue;
+    }
     const full = path.join(srcDir, rel);
     const ext = path.extname(rel).toLowerCase();
     const raw = fs.readFileSync(full);
@@ -242,16 +308,26 @@ async function main() {
     console.log(`  ${r.file.padEnd(38)} ${fmt(r.before).padStart(8)} -> ${fmt(r.after).padStart(8)}  (${r.how})`);
   }
   console.log(`  ${'TOTAL conteúdo'.padEnd(38)} ${fmt(totalBefore).padStart(8)} -> ${fmt(totalAfter).padStart(8)}`);
-  // Estimativa: b64 = 4/3 do asar; o asar soma um cabeçalho JSON com a
-  // lista de arquivos e hashes de integridade (~280 bytes/arquivo medidos
-  // com @electron/asar nesta árvore: 68.571 de conteúdo -> 70.903 de asar).
+  // Estimativa do payload real: o manifesto usa encoding gzip, então o
+  // b64 é 4/3 do asar COMPRIMIDO (a estimativa antiga ignorava o gzip
+  // e assustava à toa). asar ≈ conteúdo + cabeçalho JSON (~280
+  // bytes/arquivo); gzip do conteúdo concatenado aproxima o do asar.
   const estAsar = totalAfter + 512 + 280 * rows.length;
-  const estB64 = Math.ceil(estAsar / 3) * 4;
-  console.log(`  b64 estimado do app.asar: ~${fmt(estB64)} bytes (meta < ~124.000; meça o asar real p/ confirmar)`);
+  // Ordem alfabética de caminho: é a ordem em que o asar guarda os
+  // arquivos, então o gzip estimado fica perto do real.
+  const ordered = [...contents].sort((a, b) => a.rel < b.rel ? -1 : 1);
+  const gz = require('zlib').gzipSync(
+    Buffer.concat(ordered.map(c => c.buf)), { level: 9 }).length;
+  const estB64 = Math.ceil((gz + 280 * rows.length) / 3) * 4;
+  console.log(`  asar estimado: ~${fmt(estAsar)} bytes; gzip do conteúdo: ${fmt(gz)}; b64 estimado: ~${fmt(estB64)} bytes (limite ~128.000; meça o asar real p/ confirmar)`);
   if (orphans.length) {
     console.log('  AVISO: JS fora de qualquer bundle (vai minificado arquivo a arquivo;');
     console.log('  se for código morto ou só de teste, ele está ocupando o asar à toa):');
     for (const rel of orphans) console.log(`    src/${rel}`);
+  }
+  if (excludedLibs.length) {
+    console.log('  FORA DO PACOTE (lib não importada por main/preload; fica só no fonte):');
+    for (const rel of excludedLibs) console.log(`    src/${rel}`);
   }
 }
 
