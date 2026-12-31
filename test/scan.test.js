@@ -378,3 +378,91 @@ test('dedupe: loja vence scan do mesmo appid/nome sem espaços', () => {
     installLocation: 'C:\\Hydra\\MoonSweepers' }];
   assert.deepEqual(S.dedupeGames([steam, scan]).map(g => g.id), ['steam:1234560']);
 });
+
+// ---------- v0.4.6: Hydra pela config, pasta inteira, scan profundo ----------
+test('extractHydraDownloadPaths: JSON, LevelDB legível, sem vazar auth', () => {
+  assert.deepEqual(S.extractHydraDownloadPaths(fx('hydra-config.json')),
+    ['D:\\HydraDownloads', 'E:\\Jogos do Hydra']);
+  assert.deepEqual(S.extractHydraDownloadPaths(fx('hydra-leveldb-preferences.log.txt')),
+    ['D:\\Biblioteca\\Hydra Games', 'F:\\Repacks\\Hydra']);
+  assert.ok(!JSON.stringify(S.extractHydraDownloadPaths(fx('hydra-config.json')))
+    .includes('NAO_VAZAR'));
+  // Relativo, arquivo e chave parecida não viram pasta candidata.
+  assert.deepEqual(S.extractHydraDownloadPaths(
+    '{"downloadPath":"pasta\\\\relativa","recentDownloadPath":"C:\\\\Downloads\\\\x.exe"}'), []);
+  assert.deepEqual(S.extractHydraDownloadPaths(
+    '{"downloadsPaths":["D:\\\\A","E:\\\\B"]}'), ['D:\\A', 'E:\\B']);
+  assert.deepEqual(S.extractHydraDownloadPaths('lixo'), []);
+});
+test('hydraCandidateFolders: config do AppData primeiro, padrões depois', () => {
+  const tree = JSON.parse(fx('hydra-downloads-tree.json'));
+  const fake = fakeFsFromTree(tree);
+  fake.readFileSync = p => {
+    if (/hydralauncher\\config\.json$/i.test(p)) return fx('hydra-config.json');
+    throw new Error('ENOENT');
+  };
+  const env = { APPDATA: 'C:\\Users\\Erik\\AppData\\Roaming',
+    USERPROFILE: 'C:\\Users\\Erik' };
+  const folders = S.hydraCandidateFolders(env, fake, { drives: ['C', 'D'] });
+  assert.equal(folders[0], 'D:\\HydraDownloads'); // da config do Hydra
+  assert.ok(folders.includes('E:\\Jogos do Hydra'));
+  assert.ok(folders.includes('C:\\Users\\Erik\\Downloads\\Hydra'));
+  assert.ok(folders.includes('D:\\Hydra'));
+  // env como string (home) também funciona, sem config.
+  const byHome = S.hydraCandidateFolders('C:\\Users\\Erik', fake, { drives: [] });
+  assert.ok(byHome.includes('C:\\Users\\Erik\\Downloads\\Hydra'));
+});
+test('pasta do Hydra inteira: relaxado entra, instalador/redist/ajudante fora', () => {
+  const tree = JSON.parse(fx('hydra-downloads-tree.json'));
+  const fake = fakeFsFromTree(tree);
+  const env = { USERPROFILE: 'C:\\Users\\Erik' };
+  const found = S.scanHydraFolders({ env, fsImpl: fake,
+    folders: ['D:\\HydraDownloads'] });
+  const names = found.map(g => g.name);
+  // Exe pequeno/genérico e aninhado entram (sinais relaxados).
+  for (const ok of ['Moon Sweepers', 'Jogo Indie Pequeno', 'Jogo Aninhado',
+    'Jogo Unreal']) {
+    assert.ok(names.includes(ok), `${ok} devia entrar: ${names.join(', ')}`);
+  }
+  for (const bad of ['Instalador Legal', 'Redist', 'So Ajudante', 'CapCut',
+    'Baixando Ainda', 'RPG']) {
+    assert.ok(!names.includes(bad), `${bad} não devia entrar: ${names.join(', ')}`);
+  }
+  assert.ok(found.every(g => g.signals.includes('hydra-downloads')));
+  assert.ok(found.every(g => g.confidence === 'high'));
+  // Remoção lembrada continua valendo na pasta do Hydra.
+  const moon = found.find(g => g.name === 'Moon Sweepers');
+  const again = S.scanHydraFolders({ env, fsImpl: fake,
+    folders: ['D:\\HydraDownloads'], removed: [S.removedKey(moon)] });
+  assert.ok(!again.some(g => g.name === 'Moon Sweepers'));
+});
+test('scanDriveRoots v0.4.6: config do Hydra + 4 níveis, utilitário fora', () => {
+  const tree = JSON.parse(fx('hydra-downloads-tree.json'));
+  const fake = fakeFsFromTree(tree);
+  fake.readFileSync = p => {
+    if (/hydralauncher\\config\.json$/i.test(p)) return fx('hydra-config.json');
+    throw new Error('ENOENT');
+  };
+  const env = { APPDATA: 'C:\\Users\\Erik\\AppData\\Roaming',
+    USERPROFILE: 'C:\\Users\\Erik' };
+  const found = S.scanDriveRoots({ env, drives: ['C', 'D'], fsImpl: fake });
+  const names = found.map(g => g.name);
+  // Da pasta que a config do Hydra aponta (D:\HydraDownloads).
+  assert.ok(names.includes('Jogo Indie Pequeno'), names.join(', '));
+  assert.ok(names.includes('Moon Sweepers'), names.join(', '));
+  // Downloads\Hydra do perfil (padrão) entra relaxado...
+  assert.ok(names.includes('Jogo Do Perfil'), names.join(', '));
+  // ...mas jogo solto em Downloads do perfil continua fora.
+  assert.ok(!names.includes('Jogo Solto Downloads'), names.join(', '));
+  // 4 níveis: C:\Biblioteca\Repacks\2024\Jogo Profundo.
+  const deep = found.find(g => g.name === 'Jogo Profundo');
+  assert.ok(deep, names.join(', '));
+  assert.equal(deep.installLocation, 'C:\\Biblioteca\\Repacks\\2024\\Jogo Profundo');
+  // Utilitário enterrado fundo não ressuscita.
+  assert.ok(!names.includes('FotoPro2'), names.join(', '));
+  // Rescan aceita candidato Hydra dentro de Downloads do perfil.
+  const out = S.replaceScanGames([], found,
+    { roots: S.knownGameFolderRoots(env), env });
+  assert.ok(out.some(g => g.name === 'Jogo Do Perfil'));
+  assert.ok(out.some(g => g.name === 'Jogo Indie Pequeno'));
+});
