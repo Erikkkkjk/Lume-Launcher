@@ -5,11 +5,11 @@
 /* Janela do overlay: 340x150 (main). Layout cabe nela mesmo com o
    motivo de 3 linhas: selo sob o nome, FPS à direita. */
 body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:#fff;background:transparent;overflow:hidden}
-.box{margin:6px;background:rgba(5,8,24,.72);border:1px solid rgba(255,255,255,.35);border-radius:18px;padding:10px 15px;backdrop-filter:blur(10px)}
+.box{box-sizing:border-box;margin:6px;max-width:calc(100vw - 12px);background:rgba(5,8,24,.72);border:1px solid rgba(255,255,255,.35);border-radius:18px;padding:10px 15px;backdrop-filter:blur(10px)}
 .top{display:flex;justify-content:space-between;gap:12px;align-items:center}
 .left{min-width:0}
 #game{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#fps{font-size:36px;font-weight:800;line-height:1;white-space:nowrap}#fps small{font-size:13px;color:#b9c2e8}
+#fps{font-size:clamp(28px,11vw,40px);font-weight:800;line-height:1;white-space:nowrap}#fps small{font-size:13px;color:#b9c2e8}
 #fps.dim{color:#8a93b8}
 #badge{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;letter-spacing:.04em;
   border-radius:999px;padding:3px 9px;margin-top:5px;border:1px solid rgba(255,255,255,.3);color:#cbd5ff;
