@@ -14,9 +14,28 @@ function normEntry(apiName, achieved, unlockTime, extra = {}) {
   }
   return out;
 }
-function summarizeAchievements(list) {
-  const items = list || [];
-  return { unlocked: items.filter(a => a && a.achieved).length, total: items.length };
+// Resumo honesto (v0.4.6, bug MoonSweepers 13/13): total NUNCA é
+// inferido do nº de desbloqueadas. Só há total quando a própria lista
+// enumera mais que as desbloqueadas (há bloqueadas) ou traz definições
+// de schema (nome+ícone, ex.: defs do Hydra/Goldberg) — ou quando o
+// chamador passa opts.total/opts.schemaTotal vindo de um schema real
+// (mergeSchemaWithLocal/fetchLocalAchievementsWithSchema abaixo).
+// Sem isso: total:null e a UI mostra só "X desbloqueadas".
+// Lista vazia mantém total:0 (compatibilidade: nada a mostrar).
+function summarizeAchievements(list, opts = {}) {
+  const items = (list || []).filter(Boolean);
+  const unlocked = items.filter(a => a.achieved).length;
+  const schemaTotal = Number(opts.schemaTotal ?? opts.total);
+  if (Number.isFinite(schemaTotal) && schemaTotal > 0) {
+    return { unlocked, total: schemaTotal, totalKnown: true };
+  }
+  if (!items.length) return { unlocked: 0, total: 0, totalKnown: false };
+  const hasLocked = items.some(a => !a.achieved);
+  const hasDefs = items.every(a => a.name && (a.icon || a.iconGray));
+  if (hasLocked || hasDefs) {
+    return { unlocked, total: items.length, totalKnown: true };
+  }
+  return { unlocked, total: null, totalKnown: false };
 }
 // Goldberg/GSE achievements.json: {ACH:{earned,earned_time}} ou lista.
 function parseGoldbergJson(text) {
@@ -432,6 +451,249 @@ function readLocalAchievements(env, appid, installLocation, fsImpl = fs, opts = 
   return { list, files: found, sources, appid: detectedAppid, reason,
     summary: summarizeAchievements(list) };
 }
+// ---------- Schema completo sem chave (v0.4.6) ----------
+// Página pública de conquistas do jogo (sem login/chave):
+//   https://steamcommunity.com/stats/<appid>/achievements/
+//   https://steamcommunity.com/app/<appid>/achievements
+// Traz TODAS as conquistas (bloqueadas inclusive): nome, descrição e
+// ícone colorido/cinza. É a fonte do total real p/ jogo fora de loja;
+// o arquivo local do emulador/Hydra só diz quais foram desbloqueadas.
+// Parser puro + fetch injetável (fetchFn) p/ testar sem rede e p/ o
+// main plugar o fetch dele (fetchJson/httpFetch/sessão).
+function decodeHtmlEntities(s) {
+  return String(s || '')
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&quot;/gi, '"').replace(/&#0?39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+    .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&');
+}
+function stripHtmlTags(s) {
+  return decodeHtmlEntities(String(s || '').replace(/<[^>]*>/g, ' '))
+    .replace(/\s+/g, ' ').trim();
+}
+// Nome comparável entre apiName do emulador (ACH_FIRST_BLOOD), nome
+// exibido em inglês ("First Blood") e nome localizado: sem acento,
+// CamelCase separado, sem prefixo ACH_/achievement_.
+function normalizeAchievementName(s) {
+  return String(s || '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/[^a-z0-9]+/g, ' ')
+    .replace(/^(ach|achievement)\s+/, '')
+    .replace(/\s+/g, ' ').trim();
+}
+function iconKey(url) {
+  const base = String(url || '').split(/[?#]/)[0].split('/').pop() || '';
+  return base.toLowerCase().replace(/_gray(\.[a-z0-9]+)$/i, '$1');
+}
+function iconPair(src) {
+  const url = decodeHtmlEntities(String(src || '').trim());
+  if (!url) return { icon: '', iconGray: '' };
+  const gray = /_gray(\.[a-z0-9]+)(\?.*)?$/i.test(url);
+  return {
+    icon: gray ? url.replace(/_gray(\.[a-z0-9]+)(\?.*)?$/i, '$1$2') : url,
+    iconGray: gray ? url
+      : url.replace(/(\.[a-z0-9]+)(\?.*)?$/i, '_gray$1$2'),
+  };
+}
+// Parse puro da página pública. Devolve defs
+// [{apiName:'', name, description, icon, iconGray, achieved:false,
+//   unlockTime:null}] deduplicadas por nome normalizado. Página de
+// login/privada/erro (sem achieveRow) devolve [] — nunca inventa total.
+function parseSteamAchievementSchemaPage(html) {
+  const text = String(html || '');
+  const rowRe = /<div[^>]*class\s*=\s*["'][^"']*\bachieveRow\b[^"']*["'][^>]*>/gi;
+  const starts = [];
+  let m;
+  while ((m = rowRe.exec(text))) starts.push(m.index);
+  const out = [], seen = new Set();
+  for (let i = 0; i < starts.length; i++) {
+    const chunk = text.slice(starts[i],
+      i + 1 < starts.length ? starts[i + 1] : undefined);
+    const holder = (chunk.match(/achieveTxtHolder[\s\S]*$/i) || [chunk])[0];
+    const name = stripHtmlTags((holder.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i) || [])[1])
+      || stripHtmlTags((chunk.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i) || [])[1]);
+    if (!name) continue;
+    const key = normalizeAchievementName(name);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const description = stripHtmlTags(
+      (holder.match(/<h5[^>]*>([\s\S]*?)<\/h5>/i) || [])[1]);
+    const img = chunk.match(/<img[^>]*\bsrc\s*=\s*["']([^"']+)["']/i);
+    const { icon, iconGray } = iconPair(img ? img[1] : '');
+    // apiName quando a página expõe (data-*); normalmente não expõe.
+    const api = chunk.match(/data-(?:api-?name|achievement(?:-?name|-?id)?)\s*=\s*["']([^"']+)["']/i);
+    out.push({ apiName: api ? decodeHtmlEntities(api[1]) : '', name,
+      description, icon, iconGray, achieved: false, unlockTime: null });
+  }
+  return out;
+}
+function steamAchievementSchemaUrls(appid, opts = {}) {
+  const id = String(appid || '').trim();
+  if (!/^\d+$/.test(id)) return [];
+  const lang = opts.language === undefined ? 'portuguese' : opts.language;
+  const q = lang ? `?l=${encodeURIComponent(lang)}` : '';
+  return [
+    `https://steamcommunity.com/stats/${id}/achievements/${q}`,
+    `https://steamcommunity.com/app/${id}/achievements${q}`,
+  ];
+}
+// Cruza schema (defs) com desbloqueadas locais. Casamento, nesta ordem
+// de força: apiName, nome exibido local, nome em inglês do schema
+// (englishName, quando fetch buscou os dois idiomas) e arquivo do
+// ícone (hash igual nos dois lados). Regra dura: sem schema
+// (lista vazia) total é null — nunca o nº de desbloqueadas.
+// Com schema: total = nº de defs + desbloqueadas locais sem par
+// (não some desbloqueio; par não achado pode ser tradução diferente).
+// Retorno compatível com o formato atual da UI/main:
+// {list:[{apiName,name,description,achieved,unlockTime,icon,iconGray}],
+//  unlocked, total, totalKnown, schemaFound, summary:{unlocked,total,totalKnown}}
+function mergeSchemaWithLocal(schemaList, localList) {
+  const schema = (schemaList || [])
+    .filter(d => d && (d.name || d.displayName || d.title || d.apiName))
+    .map(d => ({ ...d, name: d.name || d.displayName || d.title || '',
+      iconGray: d.iconGray || d.icongray || '' }));
+  const local = (localList || []).filter(Boolean);
+  const unlockedLocal = local.filter(a => a.achieved).length;
+  if (!schema.length) {
+    const list = local.map(a => ({
+      apiName: a.apiName || '', name: a.name || String(a.apiName || '').replace(/_/g, ' '),
+      description: a.description || '', achieved: Boolean(a.achieved),
+      unlockTime: a.unlockTime || null,
+      icon: a.icon || '', iconGray: a.iconGray || a.icongray || '',
+    }));
+    return { list, unlocked: unlockedLocal, total: null, totalKnown: false,
+      schemaFound: false,
+      summary: { unlocked: unlockedLocal, total: null, totalKnown: false } };
+  }
+  const byKey = new Map();
+  const addKey = (key, idx) => { if (key && !byKey.has(key)) byKey.set(key, idx); };
+  schema.forEach((d, idx) => {
+    addKey(`n:${normalizeAchievementName(d.apiName)}`, idx);
+    addKey(`n:${normalizeAchievementName(d.name)}`, idx);
+    addKey(`n:${normalizeAchievementName(d.englishName)}`, idx);
+    addKey(`i:${iconKey(d.icon || d.iconGray)}`, idx);
+  });
+  const matched = new Map(); // idx do schema -> entrada local
+  const unmatched = [];
+  for (const a of local) {
+    const keys = [
+      `n:${normalizeAchievementName(a.apiName)}`,
+      `n:${normalizeAchievementName(a.name)}`,
+      `i:${iconKey(a.icon || a.iconGray || a.icongray)}`,
+    ].filter(k => k.length > 2);
+    let idx = keys.map(k => byKey.get(k)).find(v => v !== undefined);
+    if (idx !== undefined && matched.has(idx)) {
+      // Segundo local p/ a mesma def: fica o desbloqueado/mais completo.
+      const prev = matched.get(idx);
+      if (a.achieved && !prev.achieved) matched.set(idx, a);
+      continue;
+    }
+    if (idx === undefined) { unmatched.push(a); continue; }
+    matched.set(idx, a);
+  }
+  const list = schema.map((d, idx) => {
+    const a = matched.get(idx);
+    const pair = iconPair(d.icon || d.iconGray || (a && (a.icon || a.iconGray)) || '');
+    return {
+      apiName: (a && a.apiName) || d.apiName || '',
+      name: d.name || (a && a.name) || String(d.apiName || '').replace(/_/g, ' '),
+      description: d.description || (a && a.description) || '',
+      achieved: Boolean(a && a.achieved),
+      unlockTime: a ? (a.unlockTime || null) : null,
+      icon: d.icon || (a && a.icon) || pair.icon,
+      iconGray: d.iconGray || d.icongray || (a && (a.iconGray || a.icongray)) || pair.iconGray,
+    };
+  });
+  for (const a of unmatched) {
+    list.push({ apiName: a.apiName || '',
+      name: a.name || String(a.apiName || '').replace(/_/g, ' '),
+      description: a.description || '', achieved: Boolean(a.achieved),
+      unlockTime: a.unlockTime || null,
+      icon: a.icon || '', iconGray: a.iconGray || a.icongray || '' });
+  }
+  const unlocked = list.filter(a => a.achieved).length;
+  const total = schema.length + unmatched.length;
+  return { list, unlocked, total, totalKnown: true, schemaFound: true,
+    summary: { unlocked, total, totalKnown: true } };
+}
+// Normaliza a resposta do fetchFn injetável: string, {ok,status,text}
+// (fetchJson do main), Response ({ok,text()}) ou {data/body/html}.
+async function fetchFnText(fetchFn, url) {
+  const res = await fetchFn(url);
+  if (typeof res === 'string') return { ok: true, status: 200, text: res };
+  if (!res || typeof res !== 'object') return { ok: false, status: 0, text: '' };
+  let text = '';
+  if (typeof res.text === 'function') text = await res.text();
+  else text = res.text || res.data || res.body || res.html || '';
+  const status = Number(res.status || (res.ok === false ? 0 : 200));
+  return { ok: res.ok !== false && status < 400, status, text: String(text || '') };
+}
+// Busca o schema público (sem chave). Tenta stats/ e depois app/;
+// busca também em inglês (opts.alsoEnglish, padrão true quando o
+// idioma principal não é inglês) só p/ casar apiName do emulador,
+// guardando englishName em cada def (casamento por ícone/posição).
+// Nunca lança: falha de rede/login devolve schemaFound:false, list:[].
+async function fetchSteamAchievementSchema(appid, fetchFn, opts = {}) {
+  const id = String(appid || '').trim();
+  const empty = { appid: id, list: [], total: null, totalKnown: false,
+    schemaFound: false, sourceUrl: '', urlsTried: [] };
+  if (!/^\d+$/.test(id) || typeof fetchFn !== 'function') return empty;
+  const urlsTried = [];
+  const tryUrls = async language => {
+    for (const url of steamAchievementSchemaUrls(id, { language })) {
+      urlsTried.push(url);
+      try {
+        const { ok, text } = await fetchFnText(fetchFn, url);
+        if (!ok || !text) continue;
+        const list = parseSteamAchievementSchemaPage(text);
+        if (list.length) return { list, sourceUrl: url };
+      } catch { /* próxima URL */ }
+    }
+    return null;
+  };
+  const language = opts.language === undefined ? 'portuguese' : opts.language;
+  let main = await tryUrls(language);
+  let english = null;
+  if (opts.alsoEnglish !== false && language !== 'english') {
+    english = await tryUrls('english');
+  }
+  if (!main && english) { main = english; english = null; }
+  if (!main) return { ...empty, urlsTried };
+  let list = main.list;
+  if (english && english.list.length) {
+    const enByIcon = new Map(english.list
+      .map(d => [iconKey(d.icon || d.iconGray), d.name]).filter(([k]) => k));
+    list = list.map((d, i) => ({
+      ...d,
+      englishName: enByIcon.get(iconKey(d.icon || d.iconGray))
+        || (english.list.length === list.length ? english.list[i].name : ''),
+    }));
+  }
+  return { appid: id, list, total: list.length, totalKnown: true,
+    schemaFound: true, sourceUrl: main.sourceUrl, urlsTried };
+}
+// Atalho p/ o main: busca schema + cruza com as locais num passo.
+// Sem appid/fetch/schema: total:null (UI: "X desbloqueadas").
+// opts.schema: schema já em cache (lista de defs) pula o fetch.
+async function fetchLocalAchievementsWithSchema(appid, localList, fetchFn, opts = {}) {
+  const local = localList || [];
+  let schema = Array.isArray(opts.schema) ? opts.schema : null;
+  let schemaMeta = null;
+  if (!schema) {
+    schemaMeta = await fetchSteamAchievementSchema(appid, fetchFn, opts);
+    schema = schemaMeta.list;
+  }
+  const merged = mergeSchemaWithLocal(schema, local);
+  return { ...merged, appid: String(appid || ''),
+    source: merged.schemaFound ? 'steam-schema+local' : 'local',
+    sourceUrl: schemaMeta ? schemaMeta.sourceUrl : '',
+    localSummary: summarizeAchievements(local),
+    reason: merged.schemaFound ? ''
+      : 'Não consegui buscar a lista completa de conquistas na página pública da Steam; mostrando só as desbloqueadas locais.' };
+}
 module.exports = {
   parseGoldbergJson, parseAchievementsIni, parseAchievementFile,
   mergeAchievements, diffUnlocked, candidateFiles, readLocalAchievements,
@@ -440,4 +702,8 @@ module.exports = {
   hydraDataDirs, parseHydraAchievementsText, scanHydraAchievements,
   readHydraAchievements, discoverHydraAchievementAppIds,
   installDirAchievementFiles,
+  normalizeAchievementName, parseSteamAchievementSchemaPage,
+  parseSteamAchievementsSchemaPage: parseSteamAchievementSchemaPage,
+  steamAchievementSchemaUrls, mergeSchemaWithLocal,
+  fetchSteamAchievementSchema, fetchLocalAchievementsWithSchema,
 };
