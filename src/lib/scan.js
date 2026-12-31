@@ -189,7 +189,11 @@ function searchNameVariants(name) {
 function exeNameMatch(base, gameName) {
   const target = normalizeName(gameName).replace(/ /g, '');
   if (!base || !target) return false;
-  if (base === target || target.includes(base) || base.includes(target)) return true;
+  if (base === target) return true;
+  // Contenção só com 3+ caracteres: pasta "e"/"a" casaria com qualquer
+  // exe que tivesse a letra no nome (cadeia a\b\c\...\Jogo virava "e").
+  if (Math.min(base.length, target.length) >= 3
+    && (target.includes(base) || base.includes(target))) return true;
   const initials = normalizeName(gameName).split(' ')
     .filter(w => w.length > 1 || /^\d+$/.test(w)).map(w => w[0]).join('');
   return initials.length >= 3 && (base === initials || base.startsWith(initials));
@@ -248,10 +252,15 @@ function pickExe(files, gameName, opts = {}) {
       let score = Math.min(40, Math.log10((f.size || 0) + 1) * 5);
       if (nameMatch) score += 60;
       if (/-win64-shipping$|_win64$|64$/.test(base)) score += 10;
-      // Exe na raiz da pasta do jogo vence exe enterrado em subpasta
-      // (Binaries\Win64 é o caminho normal do Unreal: sem penalidade).
+      // Exe na raiz da pasta do jogo vence exe enterrado em subpasta.
+      // Caminho só de pastas estruturais (Binaries\Win64, game\bin\x64,
+      // build\windows\x64...) é o layout normal de Unreal/Unity: sem
+      // penalidade. Subpasta com nome próprio penaliza (provável outro
+      // programa/jogo dentro da pasta).
       const rel = String(f.rel || '');
-      if (rel.includes('\\') && !/(^|\\)(binaries|win64|content)(\\|$)/i.test(rel)) score -= 15;
+      const relDirs = rel.split('\\').slice(0, -1).filter(Boolean);
+      if (relDirs.length && !relDirs.every(d => isGenericFolderName(d)
+        || /^(content|paks)$/i.test(d))) score -= 15;
       return { ...f, score, nameMatch };
     })
     .filter(f => !(isNotGameName(f.name)
@@ -327,14 +336,14 @@ const SYSTEM_FIRST_LEVEL = new Set([
 function isSystemFolderName(name) {
   return SYSTEM_FIRST_LEVEL.has(String(name || '').trim().toLowerCase());
 }
-const CONTAINER_FOLDER = /^(games|jogos|game|jogo|hydra|downloads?|baixados|repacks?|steam|epic games|gog games|xboxgames|biblioteca|library|instalados|installed)$/i;
+const CONTAINER_FOLDER = /^(games|jogos|game|jogo|hydra|downloads?|baixados|repacks?|steam|epic games|gog games|xboxgames|biblioteca|library|instalados|installed|categorias?|categories|cole[cç][aã]o|collection|acervo|arquivos|meus jogos|my games)$/i;
 function isContainerFolderName(name) {
   const n = String(name || '').trim();
   return CONTAINER_FOLDER.test(n) || /\b(games|jogos|hydra)\b/i.test(n);
 }
 // Subpasta estrutural do jogo (exe mora dentro dela): o nome do jogo
 // é o da pasta pai ("Jogo\Binaries\Win64\jogo.exe", "Jogo\v1.2\...").
-const GENERIC_FOLDER = /^(bin|win64|win32|binaries|game|build|release|windows|x64|x86|v?\d+(\.\d+|x)*|vers[aã]o(\s.*)?|version(\s.*)?)$/i;
+const GENERIC_FOLDER = /^(bin|win64|win32|binaries|game|build|release|windows|x64|x86|play|arquivos|files|main|app|client|retail|shipping|final|v?\d+(\.\d+|x)*|vers[aã]o(\s*\d+.*)?|version(\s*\d+.*)?)$/i;
 function isGenericFolderName(name) {
   return GENERIC_FOLDER.test(String(name || '').trim());
 }
@@ -378,30 +387,60 @@ function scoreGameFolder({ folderName, files = [], dirs = [], parentName = '',
   const name = cleanGameFolderName(effectiveFolderName);
   const signals = [];
   if (!name || isNotGameName(effectiveFolderName)
+    // Pasta genérica sem pai utilizável não é jogo ("bin" solto dentro
+    // de Games): o nome do jogo viria de onde?
+    || (isGenericFolderName(folderName) && !parentUsable)
     || (!rescuedGeneric && (isBadFolder(folderName)
       || isContainerFolderName(folderName) || isSystemFolderName(folderName)))) {
-    return { isGame: false, score: 0, signals: ['pasta-excluida'], exe: null, sizeBytes: null, name };
+    return { isGame: false, score: 0, signals: ['pasta-excluida'], exe: null,
+      sizeBytes: null, name, childGameDirs: [] };
   }
   // Biblioteca de loja dentro (steamapps) ou subpastas que são jogos:
   // isto é contêiner, não jogo — descer, não aceitar aqui.
   if (dirs.some(d => /(^|\\)steamapps(\\|$)/i.test(d))
     || files.some(f => /(^|\\)steamapps\\/i.test(f.rel || ''))) {
-    return { isGame: false, score: 0, signals: ['biblioteca-steam'], exe: null, sizeBytes: null, name };
+    return { isGame: false, score: 0, signals: ['biblioteca-steam'], exe: null,
+      sizeBytes: null, name, childGameDirs: [] };
   }
   const exes = files.filter(f => /\.exe$/i.test(f.name));
   const exe = pickExe(exes, name, { relaxed: relaxed || hydraFolder });
-  if (!exe) return { isGame: false, score: 0, signals: ['sem-exe-valido'], exe: null, sizeBytes: null, name };
+  if (!exe) return { isGame: false, score: 0, signals: ['sem-exe-valido'], exe: null,
+    sizeBytes: null, name, childGameDirs: [] };
   const rootExeMatch = exes.some(f => !(f.rel || '').includes('\\')
     && exeNameMatch(normalizeName(path.win32.basename(f.name, '.exe')).replace(/ /g, ''), name));
-  const childLooksLikeGame = dirs.filter(d => !d.includes('\\')).some(child =>
-    exes.some(f => (f.rel || '').toLowerCase().startsWith(child.toLowerCase() + '\\')
+  // Subpastas que parecem jogos próprios (exe homônimo lá dentro).
+  // Sem exe próprio casando, isto é pasta-mãe de vários jogos: descer.
+  // Com exe próprio, é jogo E contém outros: o chamador aceita este e
+  // ainda desce nas childGameDirs (vários jogos na mesma pasta-mãe).
+  const childGameDirs = dirs.filter(d => !d.includes('\\')
+    && !isGenericFolderName(d) && !isBadFolder(d)
+    && normalizeName(cleanGameFolderName(d)) !== normalizeName(name)
+    && exes.some(f => (f.rel || '').toLowerCase().startsWith(d.toLowerCase() + '\\')
       && exeNameMatch(normalizeName(path.win32.basename(f.name, '.exe')).replace(/ /g, ''),
-        cleanGameFolderName(child))));
-  if (childLooksLikeGame && !rootExeMatch) {
-    return { isGame: false, score: 0, signals: ['contem-outros-jogos'], exe: null, sizeBytes: null, name };
+        cleanGameFolderName(d))));
+  if (childGameDirs.length && !rootExeMatch) {
+    return { isGame: false, score: 0, signals: ['contem-outros-jogos'], exe: null,
+      sizeBytes: null, name, childGameDirs };
+  }
+  // Cadeia de categorias (Biblioteca\Repacks\2024\Jogo\jogo.exe): o
+  // exe escolhido mora fundo e casa com uma subpasta, não com esta —
+  // esta pasta é mãe/categoria, não o jogo. Sem isto, a varredura
+  // funda aceitava "Biblioteca" como jogo e nunca descia até o Jogo.
+  const exeRelDirs = String(exe.rel || '').split('\\').slice(0, -1).filter(Boolean);
+  const exeBaseEarly = normalizeName(path.win32.basename(exe.name, '.exe')).replace(/ /g, '');
+  if (exeRelDirs.length && !exeNameMatch(exeBaseEarly, name)) {
+    const ownerIdx = exeRelDirs.findIndex(seg => !isGenericFolderName(seg)
+      && !/_data$/i.test(seg)
+      && exeNameMatch(exeBaseEarly, cleanGameFolderName(seg)));
+    if (ownerIdx >= 0) {
+      return { isGame: false, score: 0, signals: ['contem-outros-jogos'],
+        exe: null, sizeBytes: null, name,
+        childGameDirs: [exeRelDirs[0]] };
+    }
   }
   if (isNotGameName(exe.name)) {
-    return { isGame: false, score: 0, signals: ['exe-de-programa'], exe: null, sizeBytes: null, name };
+    return { isGame: false, score: 0, signals: ['exe-de-programa'], exe: null,
+      sizeBytes: null, name, childGameDirs };
   }
   let score = 0;
   const exeBase = normalizeName(path.win32.basename(exe.name, '.exe')).replace(/ /g, '');
@@ -464,7 +503,7 @@ function scoreGameFolder({ folderName, files = [], dirs = [], parentName = '',
       || (inContainer && nameMatch && (sizeBytes >= 5 * 1024 * 1024
         || exe.size >= 2 * 1024 * 1024)));
   return { isGame: score >= threshold && strong && corroborated, score,
-    signals, exe, sizeBytes, name, threshold };
+    signals, exe, sizeBytes, name, threshold, childGameDirs };
 }
 function listDirSafe(fsImpl, dir) {
   try {
@@ -475,38 +514,75 @@ function listDirSafe(fsImpl, dir) {
 function entryIsDir(e) {
   return e && typeof e.isDirectory === 'function' ? e.isDirectory() : false;
 }
+// Link simbólico/junction: Dirent.isDirectory() é false p/ link, e
+// seguir link é como a varredura entra em loop (junction p/ a pasta
+// pai) ou varre o disco inteiro por uma porta dos fundos. Nunca
+// descemos em link; a raiz escolhida pelo usuário é varrida mesmo
+// sendo junction (quem chamou apontou para ela de propósito).
+function entryIsSymlink(e) {
+  return Boolean(e && typeof e.isSymbolicLink === 'function' && e.isSymbolicLink());
+}
 function statSize(fsImpl, p) {
   try { return Number(fsImpl.statSync(p).size) || 0; } catch { return 0; }
 }
-// Listagem rasa recursiva de uma pasta candidata (tetos p/ não travar
-// num C: cheio): arquivos até 4 níveis abaixo (layout fundo tipo
-// Jogo\Binaries\Win64\... ou Jogo\game\bin\x64\jogo.exe), tamanhos só
-// de exe/dados e dos arquivos imediatos (tamanho total é piso).
-function collectFolderFiles(fsImpl, dir) {
+// Listagem recursiva de uma pasta candidata (tetos p/ não travar num
+// C: cheio): arquivos até 6 níveis abaixo por padrão (layout fundo
+// tipo Jogo\Binaries\Win64\..., Jogo\game\bin\x64\jogo.exe ou
+// Jogo\build\windows\x64\bin\jogo.exe), tamanhos só de exe/dados e
+// dos arquivos imediatos (tamanho total é piso). Arquivos da pasta
+// vêm antes de descer e subpastas estruturais (bin/Win64/game...)
+// vêm primeiro: se o teto cortar, corta o fundo irrelevante, não o
+// exe. Link/junction nunca é seguido. opts: { maxDepth, maxDirs,
+// maxFiles, deadline (ms epoch), now, stats (objeto p/ acumular) }.
+function collectFolderFiles(fsImpl, dir, opts = {}) {
   const files = [], dirs = [];
-  let visited = 0;
+  const maxDepth = opts.maxDepth ?? 6;
+  const maxDirs = opts.maxDirs ?? 400;
+  const maxFiles = opts.maxFiles ?? 2000;
+  const now = opts.now || Date.now;
+  const stats = opts.stats || null;
+  let visited = 0, truncated = false;
   const walk = (cur, rel, depth) => {
-    if (visited++ > 120 || files.length > 800) return;
-    for (const e of listDirSafe(fsImpl, cur).slice(0, 500)) {
+    if (visited >= maxDirs || files.length >= maxFiles) { truncated = true; return; }
+    if (opts.deadline && now() >= opts.deadline) { truncated = true; return; }
+    visited += 1;
+    if (stats) stats.dirsVisited = (stats.dirsVisited || 0) + 1;
+    const entries = listDirSafe(fsImpl, cur);
+    if (entries.length > 1000) truncated = true;
+    const subdirs = [];
+    for (const e of entries.slice(0, 1000)) {
       const name = typeof e === 'string' ? e : e.name;
       if (!name) continue;
+      if (entryIsSymlink(e)) {
+        if (stats) stats.symlinksSkipped = (stats.symlinksSkipped || 0) + 1;
+        continue;
+      }
       const full = path.win32.join(cur, name);
       const relPath = rel ? `${rel}\\${name}` : name;
       if (entryIsDir(e)) {
         dirs.push(relPath);
-        if (depth < 4 && !/^(saved|saves|logs?|cache|crashpad|shadercache|node_modules|\.git)$/i.test(name)) {
-          walk(full, relPath, depth + 1);
-        }
+        subdirs.push({ name, full, relPath });
       } else {
+        if (files.length >= maxFiles) { truncated = true; continue; }
+        if (stats) stats.filesSeen = (stats.filesSeen || 0) + 1;
         const interesting = depth === 0 || /\.(exe|dll|pak|pck|assets|dat|bin|arc|wad|big|rpf|vpk|utoc|ucas)$/i.test(name)
           || ENGINE_FILE.test(name);
         files.push({ name, path: full, rel: relPath,
           size: interesting ? statSize(fsImpl, full) : 0 });
       }
     }
+    subdirs.sort((a, b) => (Number(isGenericFolderName(b.name))
+      - Number(isGenericFolderName(a.name)))
+      || a.name.localeCompare(b.name, 'pt-BR'));
+    for (const sub of subdirs) {
+      if (depth < maxDepth
+        && !/^(saved|saves|logs?|cache|crashpad|shadercache|node_modules|\.git)$/i.test(sub.name)) {
+        walk(sub.full, sub.relPath, depth + 1);
+      }
+    }
   };
   walk(dir, '', 0);
-  return { files, dirs };
+  return { files, dirs, truncated };
 }
 // ---------- Hydra Launcher: pasta de downloads pela config (v0.4.6) ----------
 // O Hydra (Electron, %APPDATA%\hydralauncher; antigo %APPDATA%\hydra)
@@ -872,181 +948,288 @@ function makeScanCandidate(dir, scored, extraSignals = []) {
     signals, scanScore: scored.score,
     confidence: signals.includes('hydra-downloads')
       || signals.includes('pasta-do-usuario')
+      || signals.includes('pasta-de-jogos')
       || signals.includes('hydra-library') || scored.score >= 75
       ? 'high' : 'medium',
   };
 }
-// Varre a pasta de downloads do Hydra INTEIRA (sinais relaxados):
-// todo subdiretório com executável válido entra; instalador,
-// redistribuível, ajudante e programa conhecido continuam fora.
-// Desce até 3 níveis (categoria\jogo, jogo\versão) sem entrar em
-// jogo já aceito nem em pasta de dados.
-function scanHydraFolders(opts = {}) {
+// ---------- Varredura funda (v0.4.8) ----------
+// Feedback do Erik: "adicionar pasta não varre tudo em busca dos
+// executáveis". A varredura antiga descia só 3 níveis na pasta do
+// usuário/Hydra e 4 nos discos, e só considerava filhos diretos:
+// jogo em Categoria\Subcategoria\Jogo, vários jogos dentro da mesma
+// pasta-mãe e exe enterrado em bin/Binaries/Win64/game ficavam de
+// fora. O núcleo abaixo varre a árvore inteira até maxDepth (8 por
+// padrão) com tetos de tempo/pastas/arquivos, progresso p/ o main
+// mostrar, sem seguir link/junction (sem loop) e sem travar em pasta
+// gigante. As exclusões de sempre continuam: ferramenta/utilitário/
+// instalador/redistribuível fora (audio-studio-mcp não volta), sem
+// registro de desinstalação, Program Files/Desktop/Downloads fora da
+// varredura AUTOMÁTICA (pasta que o usuário escolheu pode ser
+// qualquer uma), remoção lembrada respeitada, dedupe por exe.
+// Subpastas onde nunca procurar outro jogo (dados/cache do jogo ou
+// do sistema). Downloads/Desktop/Documents NÃO estão aqui: dentro de
+// uma pasta escolhida pelo usuário elas são só contêineres.
+const HARD_SKIP_DESCEND = /^(appdata|steamapps|epic games|system32|syswow64|windowsapps|modifiablewindowsapps|common files|programdata|\$recycle\.bin|system volume information|node_modules|\.git|cache|code cache|gpucache|shadercache|crashpad|saved|saves|logs?|temp|tmp|redist|_commonredist|directx|dotnet)$/i;
+function createScanBudget(opts = {}) {
+  const now = opts.now || Date.now;
+  const startedAt = now();
+  const maxMs = opts.maxMs === undefined ? 60000 : opts.maxMs;
+  return {
+    now, startedAt,
+    deadline: maxMs && maxMs > 0 ? startedAt + maxMs : null,
+    maxDirs: opts.maxDirs ?? 20000,
+    maxFiles: opts.maxFiles ?? 300000,
+    maxCandidates: opts.maxCandidates ?? 300,
+    dirsVisited: 0, filesSeen: 0, symlinksSkipped: 0,
+    truncated: false, truncateReason: '',
+    expired() {
+      if (this.truncated) return true;
+      if (this.deadline && now() >= this.deadline) {
+        this.truncated = true; this.truncateReason = 'tempo'; return true;
+      }
+      if (this.dirsVisited >= this.maxDirs) {
+        this.truncated = true; this.truncateReason = 'pastas'; return true;
+      }
+      if (this.filesSeen >= this.maxFiles) {
+        this.truncated = true; this.truncateReason = 'arquivos'; return true;
+      }
+      return false;
+    },
+    stats(found) {
+      return { dirsVisited: this.dirsVisited, filesSeen: this.filesSeen,
+        symlinksSkipped: this.symlinksSkipped, found,
+        truncated: this.truncated, truncateReason: this.truncateReason,
+        elapsedMs: Math.max(0, now() - startedAt) };
+    },
+  };
+}
+// Núcleo compartilhado: varre `roots` fundo. mode 'relaxed' = pasta
+// do usuário/Hydra/perfil Games (corroboração leve); 'strict' =
+// varredura automática de disco (score forte + exclusões de sistema).
+// Devolve { games, stats }; scanHydraFolders/scanUserFolders/
+// scanDriveRoots devolvem o array com .stats anexado (compatível com
+// o main atual, que só usa o array).
+function scanFolderTree(opts = {}) {
   const env = opts.env || process.env;
   const fsImpl = opts.fsImpl || fs;
   const removed = opts.removed || [];
-  const maxCandidates = opts.maxCandidates || 300;
+  const relaxed = opts.mode !== 'strict';
+  const signalName = opts.signalName || (relaxed ? 'pasta-do-usuario' : '');
+  const maxDepth = opts.maxDepth ?? 8;
+  const budget = opts.budget || createScanBudget(opts);
   const known = new Set((opts.knownPaths || [])
     .map(p => String(p).toLowerCase().replace(/\\+$/, '')));
   const seenExe = opts.seenExe || new Set();
-  const folders = opts.folders || opts.hydraFolders
-    || hydraCandidateFolders(env, fsImpl, { drives: opts.drives });
-  const signalName = opts.signalName || 'hydra-downloads';
-  const out = [];
-  let dirsVisited = 0;
+  const out = opts.out || [];
+  const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+  const progressEvery = Math.max(1, Number(opts.progressEvery || 200));
+  let sinceProgress = 0;
+  const report = (phase, dir) => {
+    if (!onProgress) return;
+    try {
+      onProgress({ phase, dir: dir || '', root: opts.currentRoot || '',
+        dirsVisited: budget.dirsVisited, filesSeen: budget.filesSeen,
+        found: out.length, truncated: budget.truncated,
+        elapsedMs: Math.max(0, budget.now() - budget.startedAt) });
+    } catch { /* progresso é enfeite: nunca derruba a varredura */ }
+  };
   const consider = (dir, folderName, parentName) => {
-    const { files, dirs } = collectFolderFiles(fsImpl, dir);
+    const collectStats = { dirsVisited: 0, filesSeen: 0, symlinksSkipped: 0 };
+    const { files, dirs } = collectFolderFiles(fsImpl, dir, {
+      maxDepth: opts.collectDepth ?? 6, deadline: budget.deadline,
+      now: budget.now, stats: collectStats,
+    });
+    budget.dirsVisited += collectStats.dirsVisited;
+    budget.filesSeen += collectStats.filesSeen;
+    budget.symlinksSkipped += collectStats.symlinksSkipped;
     const scored = scoreGameFolder({ folderName, files, dirs, parentName,
-      relaxed: true, hydraFolder: true });
-    if (!scored.isGame || !scored.exe) return false;
+      relaxed, hydraFolder: relaxed && signalName === 'hydra-downloads' });
+    if (!scored.isGame || !scored.exe) return scored;
     if (signalName !== 'hydra-downloads') {
       scored.signals = (scored.signals || []).filter(s => s !== 'hydra-downloads');
     }
     const cand = makeScanCandidate(dir, scored,
-      [signalName, ...(opts.extraSignals || [])]);
+      [...(signalName ? [signalName] : []), ...(opts.extraSignals || [])]);
     const key = cand.executable.toLowerCase();
-    if (seenExe.has(key) || known.has(dir.toLowerCase().replace(/\\+$/, ''))) return true;
-    if (isRemoved(cand, removed)) return true;
-    seenExe.add(key);
-    out.push(cand);
-    return true;
+    if (!seenExe.has(key)
+      && !known.has(dir.toLowerCase().replace(/\\+$/, ''))
+      && !isRemoved(cand, removed)
+      && out.length < budget.maxCandidates) {
+      seenExe.add(key);
+      out.push(cand);
+      report('found', dir);
+    } else if (isRemoved(cand, removed) || known.has(dir.toLowerCase().replace(/\\+$/, ''))) {
+      seenExe.add(key); // removido/conhecido não ressuscita por outra rota
+    }
+    return scored;
   };
-  const walk = (dir, depth, parentName) => {
-    if (dirsVisited++ > 3000 || out.length >= maxCandidates) return;
-    for (const e of listDirSafe(fsImpl, dir).slice(0, 500)) {
-      if (!entryIsDir(e) || !e.name) continue;
-      const name = e.name;
-      const full = path.win32.join(dir, name);
-      if (/^(steamapps|epic games)$/i.test(name)) continue;
-      if (!isContainerFolderName(name) && consider(full, name, parentName)) continue;
-      if (depth >= 3) continue;
-      if (isBadFolder(name) && !isContainerFolderName(name)) continue;
-      if (SKIP_DESCEND.test(name)) continue;
-      walk(full, depth + 1, name);
-      if (out.length >= maxCandidates) return;
+  // Gate barato a partir da listagem imediata: vale coletar/scorear
+  // esta pasta? (exe aqui, pasta estrutural, marcador de engine/dados)
+  const worthy = entries => {
+    // Pasta com uma única subpasta (Jogo\arquivos-do-jogo\jogo.exe):
+    // considera a mãe pelo nome dela, a coleta acha o exe fundo.
+    const subCount = entries.filter(e => entryIsDir(e) && !entryIsSymlink(e)).length;
+    if (subCount === 1) return true;
+    return entries.some(e => {
+    const name = typeof e === 'string' ? e : e.name;
+    if (!name || entryIsSymlink(e)) return false;
+    if (entryIsDir(e)) {
+      return isGenericFolderName(name) || /_data$/i.test(name)
+        || /^(content|paks|engine|data|assets|lib|plugins|steam_settings|renpy|www)$/i.test(name);
+    }
+    return /\.exe$/i.test(name) || ENGINE_FILE.test(name) || DATA_FILE.test(name);
+    });
+  };
+  const childSkip = name => {
+    if (/^(steamapps|epic games)$/i.test(name)) return true;
+    if (HARD_SKIP_DESCEND.test(name)) return true;
+    if (SKIP_DESCEND.test(name) && !isGenericFolderName(name)) return true;
+    // Ferramenta conhecida não vira jogo nem contém jogo nosso.
+    if (isNotGameName(name) && !isContainerFolderName(name)) return true;
+    if (!relaxed) {
+      if (isSystemFolderName(name)) return true;
+      if (isBadFolder(name) && !isContainerFolderName(name)
+        && !isGenericFolderName(name)) return true;
+    }
+    return false;
+  };
+  const walk = (dir, depth, parentName, isRoot) => {
+    if (budget.expired() || out.length >= budget.maxCandidates) return;
+    budget.dirsVisited += 1;
+    if (++sinceProgress >= progressEvery) { sinceProgress = 0; report('scan', dir); }
+    const folderName = path.win32.basename(dir.replace(/\\+$/, ''));
+    const entries = listDirSafe(fsImpl, dir);
+    budget.filesSeen += entries.filter(e => !entryIsDir(e)).length;
+    const subdirs = [];
+    for (const e of entries.slice(0, 1000)) {
+      const name = typeof e === 'string' ? e : e.name;
+      if (!name || !entryIsDir(e)) {
+        if (name && entryIsSymlink(e)) budget.symlinksSkipped += 1;
+        continue;
+      }
+      subdirs.push(name);
+    }
+    // Contêiner/categoria primeiro: com teto de tempo, o orçamento vai
+    // para onde jogo mora, não para a primeira pasta alfabética.
+    subdirs.sort((a, b) => (Number(isContainerFolderName(b))
+      - Number(isContainerFolderName(a)))
+      || a.localeCompare(b, 'pt-BR'));
+    let accepted = false, childGameDirs = [];
+    const mayConsider = depth >= 1 || isRoot;
+    if (mayConsider && !isContainerFolderName(folderName)
+      && !(isRoot && opts.considerRoot === false)
+      && worthy(entries)) {
+      if (!relaxed && isExcludedScanPath(dir, env)
+        && !/\\(games|jogos)\\/i.test(dir)) {
+        // fora do automático: não considera, mas ainda desce se for
+        // contêiner de jogos conhecido (tratado no loop abaixo)
+      } else {
+        const scored = consider(dir, folderName, parentName);
+        accepted = Boolean(scored && scored.isGame);
+        childGameDirs = (scored && scored.childGameDirs) || [];
+      }
+    }
+    if (depth >= maxDepth) return;
+    for (const name of subdirs) {
+      if (budget.expired() || out.length >= budget.maxCandidates) return;
+      // Jogo aceito: não desce nos dados dele — exceto subpastas que
+      // são jogos próprios (vários jogos na mesma pasta-mãe).
+      if (accepted && !childGameDirs.includes(name)) continue;
+      if (childSkip(name)) continue;
+      if (!relaxed && depth === 0 && isSystemFolderName(name)) continue;
+      walk(path.win32.join(dir, name), depth + 1, folderName, false);
     }
   };
-  for (const root of folders) {
-    if (!root || isExcludedScanPath(root, env) && /appdata/i.test(root)) continue;
-    const rootDir = String(root).replace(/\\+$/, '');
-    const rootName = path.win32.basename(rootDir);
-    // Pasta escolhida pelo usuário pode ser o próprio jogo (não só a
-    // pasta que contém jogos): tenta a raiz antes de descer. Raiz de
-    // disco/contêiner/sistema não vira "jogo" por este caminho.
-    if (opts.considerRoot
-      && rootDir.split(/[\\/]+/).filter(Boolean).length >= 2
-      && !isContainerFolderName(rootName) && !isSystemFolderName(rootName)
-      && !isBadFolder(rootName) && !isGenericFolderName(rootName)
-      && consider(rootDir, rootName,
-        path.win32.basename(path.win32.dirname(rootDir)))) {
-      continue;
-    }
-    walk(rootDir, 1, rootName);
+  const roots = (opts.roots || opts.folders || []).filter(Boolean);
+  for (const root of roots) {
+    if (budget.expired() || out.length >= budget.maxCandidates) break;
+    const rootDir = String(root).replace(/\\+$/, '') || String(root);
+    // Raiz automática em AppData não é fonte; raiz que o usuário
+    // escolheu (relaxed) pode ser qualquer pasta, inclusive essa.
+    if (!relaxed && /\\appdata(\\|$)/i.test(rootDir)) continue;
+    opts.currentRoot = rootDir;
+    report('root', rootDir);
+    const isDriveRoot = /^[a-z]:$/i.test(rootDir);
+    walk(isDriveRoot ? `${rootDir}\\` : rootDir, 0,
+      path.win32.basename(path.win32.dirname(rootDir)), true);
   }
-  return out;
+  report('done', '');
+  return { games: out, stats: budget.stats(out.length) };
 }
-// Pastas escolhidas pelo usuário: mesma varredura relaxada (com
-// corroboração) da pasta do Hydra, sinal próprio p/ o rescan aceitar.
+// Pasta de downloads do Hydra INTEIRA (sinais relaxados), fundo:
+// categoria\subcategoria\jogo, vários jogos na mesma pasta-mãe e exe
+// em bin/Binaries/Win64/game entram; instalador, redistribuível,
+// ajudante e programa conhecido continuam fora.
+function scanHydraFolders(opts = {}) {
+  const env = opts.env || process.env;
+  const fsImpl = opts.fsImpl || fs;
+  const folders = opts.folders || opts.hydraFolders
+    || hydraCandidateFolders(env, fsImpl, { drives: opts.drives });
+  const { games, stats } = scanFolderTree({ ...opts, env, fsImpl,
+    roots: folders, mode: 'relaxed',
+    signalName: opts.signalName || 'hydra-downloads',
+    considerRoot: opts.considerRoot ?? false });
+  games.stats = stats;
+  return games;
+}
+// Pastas escolhidas pelo usuário: varredura funda relaxada (com
+// corroboração), qualquer pasta vale (Downloads/Desktop/Program
+// Files inclusive — foi ele que escolheu), sinal próprio p/ o rescan
+// aceitar. A pasta pode ser o próprio jogo ou conter vários.
 function scanUserFolders(opts = {}) {
   const folders = opts.folders || opts.extraFolders || opts.userFolders || [];
-  return scanHydraFolders({ ...opts, folders: [...folders],
+  const { games, stats } = scanFolderTree({ ...opts,
+    roots: [...folders], mode: 'relaxed',
     signalName: 'pasta-do-usuario', considerRoot: true });
+  games.stats = stats;
+  return games;
 }
-// Varredura ampla: discos (1º nível exceto sistema, descendo 3-4
-// níveis) + %USERPROFILE%\Games|Jogos + pasta de downloads do Hydra
-// (config dele, sinais relaxados). Devolve candidatos no formato de
-// jogo scan (sem arte/appid: main busca pelo nome e casa appid).
+// Varredura ampla: biblioteca do Hydra (registros) + pasta de
+// downloads dele + pastas do usuário + discos (1º nível exceto
+// sistema, fundo até maxDepth=8 com score forte) + %USERPROFILE%\
+// Games|Jogos fundo. Um orçamento só (tempo/pastas/arquivos) p/
+// tudo, gasto primeiro nas fontes mais certeiras; stats.truncated
+// avisa o main se cortou (não apagar o que já tinha sem avisar).
+// Devolve candidatos scan (sem arte/appid: main busca pelo nome).
 function scanDriveRoots(opts = {}) {
   const env = opts.env || process.env;
   const drives = opts.drives || ['C', 'D', 'E', 'F'];
   const fsImpl = opts.fsImpl || fs;
   const removed = opts.removed || [];
-  const maxCandidates = opts.maxCandidates || 300;
-  const known = new Set((opts.knownPaths || []).map(p => String(p).toLowerCase().replace(/\\+$/, '')));
+  const budget = createScanBudget({ maxMs: 120000, maxDirs: 60000, ...opts });
   const out = [], seenExe = new Set();
-  let dirsVisited = 0;
-  const consider = (dir, folderName, parentName) => {
-    // Gate rápido: sem exe na pasta nem a até 4 subpastas (layouts
-    // Unreal Game\Binaries\Win64\jogo.exe e fundos tipo
-    // Jogo\game\bin\x64\jogo.exe), nem coleta arquivos (a maioria das
-    // pastas do disco morre aqui). Teto de listagens por pasta p/ não
-    // explodir numa árvore cheia de subpastas.
-    let gateBudget = 200;
-    const hasExeNear = (cur, depth) => {
-      if (gateBudget-- <= 0) return false;
-      const entries = listDirSafe(fsImpl, cur);
-      if (entries.some(e => !entryIsDir(e) && /\.exe$/i.test(e.name || ''))) return true;
-      if (depth >= 4) return false;
-      return entries.filter(entryIsDir).slice(0, 30)
-        .some(sub => hasExeNear(path.win32.join(cur, sub.name), depth + 1));
-    };
-    if (!hasExeNear(dir, 0)) return false;
-    const { files, dirs } = collectFolderFiles(fsImpl, dir);
-    const scored = scoreGameFolder({ folderName, files, dirs, parentName });
-    if (!scored.isGame || !scored.exe) return false;
-    const cand = makeScanCandidate(dir, scored);
-    const key = cand.executable.toLowerCase();
-    if (seenExe.has(key) || known.has(dir.toLowerCase().replace(/\\+$/, ''))) return true;
-    if (isRemoved(cand, removed)) return true;
-    seenExe.add(key);
-    out.push(cand);
-    return true;
-  };
-  // 3-4 níveis (v0.4.6): C:\Biblioteca\Repacks\2024\Jogo e
-  // C:\Downloads\Hydra\Categoria\Jogo entram; o score forte e as
-  // exclusões de sistema/utilitário continuam valendo em qualquer
-  // profundidade (registro de desinstalação segue fora da varredura).
-  const maxDepth = opts.maxDepth || 4;
-  const walk = (dir, depth, parentName) => {
-    if (dirsVisited++ > (opts.maxDirs || 10000) || out.length >= maxCandidates) return;
-    const folderName = path.win32.basename(dir.replace(/\\+$/, ''));
-    if (depth >= 1) {
-      if (isExcludedScanPath(dir, env) && !/\\(games|jogos)\\/i.test(dir)) return;
-      if (isSystemFolderName(folderName)) return;
-      if (!isContainerFolderName(folderName)) {
-        if (consider(dir, folderName, parentName)) return; // jogo: não desce
-        if (isBadFolder(folderName) || SKIP_DESCEND.test(folderName)) return;
-      }
-    }
-    if (depth >= maxDepth) return;
-    for (const e of listDirSafe(fsImpl, dir).slice(0, 500)) {
-      if (!entryIsDir(e)) continue;
-      const name = e.name;
-      if (depth === 0 && isSystemFolderName(name)) continue;
-      walk(path.win32.join(dir, name), depth + 1, folderName);
-      if (out.length >= maxCandidates) return;
-    }
-  };
-  // Registros da biblioteca do Hydra primeiro (fonte mais direta:
-  // título + exe exatos), depois a pasta de downloads dele (config +
-  // padrões, sinais relaxados) e as pastas escolhidas pelo usuário;
-  // a varredura dos discos dedupe tudo pelo exe (seenExe).
+  const shared = { env, fsImpl, removed, knownPaths: opts.knownPaths,
+    seenExe, out, budget, onProgress: opts.onProgress,
+    progressEvery: opts.progressEvery, now: opts.now };
   if (opts.includeHydraLibrary !== false) {
     out.push(...scanHydraLibrary(env, fsImpl, { removed,
-      knownPaths: opts.knownPaths, maxCandidates, seenExe,
-      dirs: opts.hydraLibraryDirs }));
+      knownPaths: opts.knownPaths, maxCandidates: budget.maxCandidates,
+      seenExe, dirs: opts.hydraLibraryDirs }));
   }
   if (opts.includeHydraFolders !== false) {
-    out.push(...scanHydraFolders({ env, fsImpl, removed, drives,
-      folders: opts.hydraFolders, knownPaths: opts.knownPaths,
-      maxCandidates, seenExe }));
+    scanFolderTree({ ...shared, mode: 'relaxed',
+      signalName: 'hydra-downloads', considerRoot: false,
+      roots: opts.hydraFolders
+        || hydraCandidateFolders(env, fsImpl, { drives }) });
   }
   if (Array.isArray(opts.extraFolders) && opts.extraFolders.length) {
-    out.push(...scanUserFolders({ env, fsImpl, removed,
-      folders: opts.extraFolders, knownPaths: opts.knownPaths,
-      maxCandidates, seenExe }));
+    scanFolderTree({ ...shared, mode: 'relaxed',
+      signalName: 'pasta-do-usuario', considerRoot: true,
+      roots: opts.extraFolders });
   }
-  for (const d of drives) walk(`${d}:\\`, 0, '');
   const profile = env.USERPROFILE || '';
   if (profile) {
-    for (const name of ['Games', 'Jogos']) {
-      const root = path.win32.join(profile, name);
-      for (const e of listDirSafe(fsImpl, root).slice(0, 500)) {
-        if (entryIsDir(e)) consider(path.win32.join(root, e.name), e.name, name);
-      }
-    }
+    scanFolderTree({ ...shared, mode: 'relaxed',
+      signalName: 'pasta-de-jogos', considerRoot: false,
+      roots: ['Games', 'Jogos'].map(n => path.win32.join(profile, n)) });
   }
-  return out.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  scanFolderTree({ ...shared, mode: 'strict', signalName: '',
+    considerRoot: false, maxDepth: opts.maxDepth ?? 8,
+    roots: drives.map(d => `${d}:`) });
+  const games = out.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  games.stats = budget.stats(games.length);
+  return games;
 }
 function removedKey(g) {
   return { id: g.id || '', name: normalizeName(g.name),
@@ -1058,19 +1241,95 @@ function isRemoved(game, removed) {
     || (r.path && k.path && r.path === k.path)
     || (r.name && r.name === k.name && game.source === 'scan'));
 }
-// Mescla listas por prioridade (loja > conta > manual > scan), sem duplicar
-// por id, nome normalizado, pasta ou exe. Vale a primeira ocorrência.
+// Mescla listas por prioridade (ordem das listas: instalado da loja
+// > manual > scan > conta), sem duplicar. Chaves estáveis primeiro
+// (accountKey, appid Steam, namespace+catalogItemId/appName Epic),
+// depois nome normalizado, pasta e exe. v0.4.8: nome provisório não
+// casa por nome (só pela chave estável), DLC e jogo base de mesmo
+// nome não se apagam, remoção lembrada nunca esconde jogo de
+// loja/conta, e o duplicado descartado COMPLETA o que ficou (appid,
+// namespace, arte, horas, nome real) em vez de sumir com a informação
+// — era assim que a cópia scan sem appid e a cópia da conta com nome
+// provisório viravam dois jogos na grade.
+function dedupeKeys(g) {
+  const dlc = g.isDlc ? '1' : '0';
+  const keys = [
+    g.accountKey ? `ak:${String(g.accountKey).toLowerCase()}` : '',
+    g.id ? `id:${String(g.id).toLowerCase()}` : '',
+    /^\d+$/.test(String(g.appid || '')) ? `appid:${g.appid}` : '',
+    g.namespace && g.catalogItemId
+      ? `epiccat:${String(g.namespace).toLowerCase()}:${g.catalogItemId}` : '',
+    g.catalogItemId ? `epiccatid:${g.catalogItemId}` : '',
+    (g.source === 'epic' || /^epic:/.test(String(g.id || ''))) && g.appid
+      ? `epicapp:${String(g.appid).toLowerCase()}` : '',
+    g.installLocation ? `p:${String(g.installLocation).toLowerCase().replace(/\\+$/, '')}` : '',
+    g.executable ? `e:${String(g.executable).toLowerCase()}` : '',
+  ];
+  if (!g.namePending) {
+    keys.push(`n:${normalizeName(g.name)}:${dlc}`,
+      `nf:${normalizeName(g.name).replace(/ /g, '')}:${dlc}`);
+  }
+  return keys.filter(Boolean);
+}
+function mergeDuplicateGame(kept, dup) {
+  const out = { ...kept };
+  if (out.namePending && dup.name && !dup.namePending) {
+    out.name = dup.name; out.namePending = false;
+  }
+  for (const f of ['appid', 'namespace', 'catalogItemId', 'accountKey',
+    'parentAppid', 'parentCatalogItemId', 'launchUri']) {
+    if (!out[f] && dup[f]) out[f] = dup[f];
+  }
+  if (!out.type && dup.type) {
+    out.type = dup.type; out.isDlc = Boolean(dup.isDlc); out.typePending = false;
+  }
+  if (out.accountPlaytimeMinutes == null && dup.accountPlaytimeMinutes != null) {
+    out.accountPlaytimeMinutes = dup.accountPlaytimeMinutes;
+  }
+  if (!out.lastPlayedUnix && dup.lastPlayedUnix) out.lastPlayedUnix = dup.lastPlayedUnix;
+  for (const f of ['cover', 'header', 'hero', 'capsule', 'logo', 'icon',
+    'coverCandidates', 'heroCandidates', 'headerCandidates',
+    'logoCandidates', 'iconCandidates']) {
+    if ((!out[f] || (Array.isArray(out[f]) && !out[f].length)) && dup[f]) out[f] = dup[f];
+  }
+  return out;
+}
+function stableIdentity(g) {
+  if (g.accountKey) return String(g.accountKey).toLowerCase();
+  if (/^\d+$/.test(String(g.appid || ''))) return `steam:${g.appid}`;
+  if (g.namespace && g.catalogItemId) {
+    return `epic:${String(g.namespace).toLowerCase()}:${g.catalogItemId}`;
+  }
+  if (/^(steam|epic):/.test(String(g.id || ''))) return String(g.id).toLowerCase();
+  return '';
+}
 function dedupeGames(lists, removed = []) {
-  const seen = new Set(), out = [];
+  const seen = new Map(), out = [];
   for (const list of lists) for (const g of list || []) {
-    if (!g || !g.name || isRemoved(g, removed)) continue;
-    const keys = [g.id, `n:${normalizeName(g.name)}`,
-      `nf:${normalizeName(g.name).replace(/ /g, '')}`,
-      /^\d+$/.test(String(g.appid || '')) ? `appid:${g.appid}` : '',
-      g.installLocation ? `p:${g.installLocation.toLowerCase()}` : '',
-      g.executable ? `e:${g.executable.toLowerCase()}` : ''].filter(Boolean);
-    if (keys.some(k => seen.has(k))) continue;
-    keys.forEach(k => seen.add(k));
+    if (!g || !g.name) continue;
+    // Remoção lembrada vale p/ scan/manual; loja/conta nunca some.
+    if ((g.source === 'scan' || g.source === 'manual' || !g.source)
+      && isRemoved(g, removed)) continue;
+    const keys = dedupeKeys(g);
+    let existingIdx = keys.map(k => seen.get(k)).find(i => i !== undefined);
+    if (existingIdx !== undefined) {
+      // Mesmo nome, identidades estáveis DIFERENTES (DOOM 1993 x DOOM
+      // 2016, remake x original): são jogos distintos, nome não funde.
+      // Pasta/exe iguais continuam fundindo (é a mesma instalação).
+      const a = stableIdentity(out[existingIdx]), b = stableIdentity(g);
+      const sameInstall = keys.some(k => (k.startsWith('p:') || k.startsWith('e:'))
+        && seen.get(k) === existingIdx);
+      if (a && b && a !== b && !sameInstall) existingIdx = undefined;
+    }
+    if (existingIdx !== undefined) {
+      out[existingIdx] = mergeDuplicateGame(out[existingIdx], g);
+      // Registra também as chaves novas do duplicado (ex.: appid que
+      // a cópia scan não tinha) p/ a próxima cópia casar também.
+      keys.forEach(k => { if (!seen.has(k)) seen.set(k, existingIdx); });
+      continue;
+    }
+    const idx = out.length;
+    keys.forEach(k => { if (!seen.has(k)) seen.set(k, idx); });
     out.push(g);
   }
   return out;
@@ -1109,9 +1368,14 @@ function replaceScanGames(previous, next, opts = {}) {
     const sig = Array.isArray(g.signals) ? g.signals : [];
     const exeInAppData = /\\appdata\\/i.test(String(g.executable || ''));
     const locInAppData = /\\appdata\\/i.test(String(g.installLocation || ''));
-    if (exeInAppData) continue; // AppData continua fora, em qualquer fonte
-    const trustedScan = (sig.includes('hydra-downloads')
-        || sig.includes('pasta-do-usuario')) && !locInAppData && !exeInAppData;
+    // Pasta que o usuário escolheu explicitamente pode ser qualquer
+    // uma, inclusive dentro de AppData/Downloads/Program Files; as
+    // outras fontes continuam fora de AppData. Ferramenta/ajudante
+    // continua fora em qualquer fonte (checagens acima/abaixo).
+    const userChosen = sig.includes('pasta-do-usuario');
+    if (exeInAppData && !userChosen) continue;
+    const trustedScan = userChosen
+      || (sig.includes('hydra-downloads') && !locInAppData && !exeInAppData);
     const libraryScan = sig.includes('hydra-library') && !exeInAppData;
     const strongScan = trustedScan || libraryScan
       || (sig.length > 0
@@ -1157,7 +1421,8 @@ module.exports = {
   isSystemFolderName, isContainerFolderName, isExcludedScanPath,
   isGenericFolderName,
   scoreGameFolder, scanDriveRoots, collectFolderFiles,
-  removedKey, isRemoved, dedupeGames,
+  scanFolderTree, createScanBudget, entryIsSymlink,
+  removedKey, isRemoved, dedupeGames, dedupeKeys, mergeDuplicateGame,
   extractHydraDownloadPaths, hydraConfigDirs, readHydraDownloadPaths,
   hydraCandidateFolders, scanHydraFolders,
   extractHydraLibraryGames, scanHydraLibrary, scanUserFolders,
