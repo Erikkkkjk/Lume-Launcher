@@ -1,39 +1,41 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, globalShortcut, screen, net, safeStorage, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, globalShortcut, screen, net, safeStorage, session, Tray, Menu, nativeImage } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
-const { spawn, execFile } = require('child_process');
+const { spawn, execFile, execFileSync } = require('child_process');
 const { parseLibraryFolders, scanSteamLibrary, scanEpic, steamCoverUrls,
-  artCacheEntry, mergeArtCacheEntry, artCacheState, invalidateFailedArtCache,
-  createArtRetryTracker, parseSteamAppDetails,
-  steamArtFromCache, steamArtFromSearchMatch } = require('./lib/games');
+  mergeArtCacheEntry, artCacheState, invalidateFailedArtCache,
+  createArtRetryTracker, parseSteamAppDetails, isUselessSteamName,
+  steamArtFromCache } = require('./lib/games');
 const { parsePresentMonCsv, summarizeFrames, performanceTips,
   createFpsCaptureController, buildPresentMonCommand,
   classifyPresentMonError } = require('./lib/fps');
-const { groupDlcs } = require('./lib/library');
+const { groupDlcs, SETTINGS_DEFAULTS, normalizeSettings } = require('./lib/library');
+const { createChildRegistry } = require('./lib/children');
 const A = require('./lib/accounts');
 const H = require('./lib/achievements');
 const S = require('./lib/scan');
 const Art = require('./lib/art');
-const sessionLib = require('./lib/session');
 const { parseTasklistCsv, snapshotPids, createSessionController,
   describeSessionState, buildProcessListCommand,
-  parseProcessListOutput } = sessionLib;
+  parseProcessListOutput } = require('./lib/session');
 // F9/overlay: observador de tecla (PowerShell + GetAsyncKeyState) como
 // caminho alternativo ao globalShortcut, gate de dedupe entre as fontes
 // e trava "overlay só com sessão ativa" — lógica pura em lib/f9watcher.
 const { createF9LineBuffer, createF9ToggleGate, canOpenOverlay,
-  shouldRunF9Watcher, decideF9Toggle, buildF9WatcherCommand,
+  shouldRunF9Watcher, shouldAutoShowOverlay, decideF9Toggle, buildF9WatcherCommand,
   createF9WatcherSupervisor } = require('./lib/f9watcher');
 const isWin = process.platform === 'win32';
-let mainWin = null, overlayWin = null;
+let mainWin = null, overlayWin = null, tray = null;
+let quitting = false;
 let games = [];
 let activeSession = null; // {gameId, startedAt, pid, processName, presentmon, frames[], pollTimer, foundAt, csvPath}
 let overlayData = { visible: false, gameName: '', fps: null, frameMs: null, status: 'Nenhum jogo em sessão. Abra um jogo pelo launcher.', startedAt: null };
 
 const dataPath = () => path.join(app.getPath('userData'), 'lume-launcher-data.json');
-let store = { favorites: [], todos: {}, manualGames: [], sessions: [], lastFps: {}, achievements: {},
-  steamMeta: {}, settings: {},
+let store = { favorites: [], manualGames: [], sessions: [], achievements: {},
+  steamMeta: {}, settings: { ...SETTINGS_DEFAULTS }, lastPlayedId: null,
+  fpsPermission: { needed: false, message: '' },
   removedGames: [], customCovers: {}, scanGames: [], artCache: {}, schemaCache: {}, localAch: {},
   gameFolders: [], // pastas de jogos escolhidas pelo usuário (varridas sempre)
   accountGames: { steam: [], epic: [] }, epicCatalog: {}, epicAuth: '',
@@ -43,7 +45,7 @@ function loadStore() {
   try {
     const saved = JSON.parse(fs.readFileSync(dataPath(), 'utf8'));
     store = { ...store, ...saved,
-      settings: { ...store.settings, ...(saved.settings || {}) },
+      settings: { ...SETTINGS_DEFAULTS, ...(saved.settings || {}) },
       accountGames: { ...store.accountGames, ...(saved.accountGames || {}) },
       accounts: { steam: { ...store.accounts.steam, ...((saved.accounts || {}).steam || {}) },
         epic: { ...store.accounts.epic, ...((saved.accounts || {}).epic || {}) } } };
@@ -53,6 +55,9 @@ function loadStore() {
       delete store.settings.steamApiKey;
       delete store.settings.steamId;
       saveStore();
+    }
+    if (!store.fpsPermission || typeof store.fpsPermission !== 'object') {
+      store.fpsPermission = { needed: false, message: '' };
     }
     // Pastas de jogos do usuário: só strings, sem duplicar.
     store.gameFolders = [...new Set((Array.isArray(store.gameFolders)
@@ -80,22 +85,42 @@ const f9Supervisor = createF9WatcherSupervisor();
 const artTracker = createArtRetryTracker(3);
 let f9Watcher = null; // { child, session, stopping } — só durante a sessão
 let accountSyncing = { steam: false, epic: false };
-let scanProgress = null; // {phase, found, dirsVisited, truncated} da varredura funda
-let syncProgress = { steam: null, epic: null }; // {complete,total} metadados em background
+const getSettings = () => normalizeSettings(store.settings);
 function saveStore() {
   try { fs.mkdirSync(path.dirname(dataPath()), { recursive: true }); fs.writeFileSync(dataPath(), JSON.stringify(store, null, 2)); } catch {}
 }
-function notify() { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('state:updated'); }
+let notifyTimer = null;
+function notify() {
+  if (notifyTimer) return;
+  notifyTimer = setTimeout(() => {
+    notifyTimer = null;
+    if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('state:updated');
+  }, 120);
+  if (notifyTimer.unref) notifyTimer.unref();
+}
 function commit() { rebuildGames(); saveStore(); notify(); }
+const { track: trackChild, killTree: killChildTree, killAll: killAllChildren } =
+  createChildRegistry({ isWin, execFileSync });
+// Encerramento de verdade, um caminho só (fechar janela sem tray, Sair
+// da tray, before-quit, atualização): encerra sessão/overlay/F9, mata
+// ajudantes, destrói a tray e salva. Idempotente. A tray NUNCA segura o
+// app depois do Sair: shutdownApp destrói a tray e o quit segue.
+function shutdownApp() {
+  if (quitting) return;
+  quitting = true;
+  try { if (activeSession) finishSession('ended'); } catch {}
+  try { stopF9Watcher(); } catch {}
+  killAllChildren();
+  try { globalShortcut.unregisterAll(); } catch {}
+  if (tray) { try { tray.destroy(); } catch {} tray = null; }
+  if (overlayWin && !overlayWin.isDestroyed()) overlayWin.destroy();
+  saveStore();
+}
 
 // Chave única do cache de arte pelo nome LIMPO: "MoonSweepers" e
 // "Moon Sweepers" são o mesmo jogo e a mesma entrada (antes cada grafia
 // tinha seu cache e a busca boa de uma não servia para a outra).
-function artKeyFor(name) {
-  return typeof Art.artCacheKey === 'function'
-    ? Art.artCacheKey(name)
-    : S.normalizeName(S.cleanGameFolderName(name));
-}
+const artKeyFor = name => Art.artCacheKey(name);
 function getArtCache(name) {
   const key = artKeyFor(name);
   if (store.artCache[key]) return store.artCache[key];
@@ -118,11 +143,8 @@ function setArtCache(name, entry) {
 // aparece, mesmo antes do primeiro rescan substituir os resultados.
 function isToolGame(g) {
   if (!g || (g.source !== 'scan' && g.source !== 'manual')) return false;
-  if (typeof S.isNotGameName === 'function') {
-    return S.isNotGameName(g.name)
-      || (g.executable && S.isNotGameName(path.win32.basename(g.executable, '.exe')));
-  }
-  return /\bmcp\b|audio[- ]studio/i.test(String(g.name || ''));
+  return S.isNotGameName(g.name)
+    || Boolean(g.executable && S.isNotGameName(path.win32.basename(g.executable, '.exe')));
 }
 // Nome de exibição limpo p/ jogo de fora: MoonSweepers -> Moon Sweepers.
 function cleanOutsideName(g) {
@@ -228,33 +250,12 @@ function updateErrorState(err) {
 // máquina do Erik o fetch global do Node falhava sempre (provável
 // firewall/antivírus no exe não assinado), enquanto as capas carregavam
 // no renderer. Se o net falhar, tenta o fetch global como reserva.
-async function fetchTextOnce(fetchFn, url, headers) {
+async function fetchText(url, headers = {}) {
   // Cache-bust: raw/jsDelivr podem servir cópia em cache por minutos.
   const sep = url.includes('?') ? '&' : '?';
-  const res = await fetchFn(`${url}${sep}t=${Date.now()}`, {
-    signal: AbortSignal.timeout(12000),
-    headers: { 'User-Agent': `Lume-Launcher/${app.getVersion()}`, ...headers },
-  });
+  const res = await httpFetch(`${url}${sep}t=${Date.now()}`, { headers }, 12000);
   if (!res.ok) throw updateError(`HTTP ${res.status}`, `HTTP ${res.status} em ${url}`);
   return res.text();
-}
-async function fetchText(url, headers = {}) {
-  const attempts = [];
-  if (net && typeof net.fetch === 'function') {
-    attempts.push(['Chromium', (u, o) => net.fetch(u, o)]);
-  }
-  if (typeof fetch === 'function') attempts.push(['Node', fetch]);
-  let lastErr = null;
-  for (const [stack, fetchFn] of attempts) {
-    try {
-      return await fetchTextOnce(fetchFn, url, headers);
-    } catch (err) {
-      console.log(`[update] ${stack} falhou em ${url}:`, err && err.message,
-        err && err.cause ? `(${err.cause.code || err.cause.message || err.cause})` : '');
-      lastErr = err;
-    }
-  }
-  throw lastErr || updateError('rede', 'nenhuma pilha de rede disponível');
 }
 // Tenta cada espelho em ordem; `accept(texto)` valida/converte e pode
 // lançar para passar ao próximo espelho (ex.: manifesto inválido ou
@@ -292,8 +293,6 @@ async function fetchJson(url, opts = {}, timeoutMs) {
   let json = null; try { json = JSON.parse(text); } catch {}
   return { ok: res.ok, status: res.status, json, text };
 }
-const shortErr = (what, status) => `${what} respondeu ${status}. Tente de novo mais tarde. (código: HTTP ${status})`;
-
 async function checkForUpdates() {
   cleanupStaleUpdatePayloads();
   if (!app.isPackaged) return setUpdateState({ status: 'dev' });
@@ -424,6 +423,7 @@ async function applyPendingUpdate() {
   }
   const result = setUpdateState({ message: 'Instalando a atualização e reiniciando…' });
   saveStore();
+  shutdownApp();
   appendUpdateLog('aplicador confirmado; fechando o app para a troca');
   // app.exit garante o encerramento (app.quit pode ser segurado por
   // janelas/handlers); os dados já foram salvos acima.
@@ -435,21 +435,21 @@ async function applyPendingUpdate() {
 function steamRootFromRegistry() {
   return new Promise(resolve => {
     if (!isWin) return resolve(null);
-    execFile('reg', ['query', 'HKCU\\Software\\Valve\\Steam', '/v', 'SteamPath'], { windowsHide: true }, (err, stdout) => {
+    trackChild(execFile('reg', ['query', 'HKCU\\Software\\Valve\\Steam', '/v', 'SteamPath'], { windowsHide: true }, (err, stdout) => {
       if (err) return resolve(null);
       const m = String(stdout).match(/SteamPath\s+REG_SZ\s+(.+)/i);
       resolve(m ? m[1].trim().replace(/\//g, '\\') : null);
-    });
+    }));
   });
 }
 function regQuery(key, value) {
   return new Promise(resolve => {
     if (!isWin) return resolve(null);
-    execFile('reg', ['query', key, '/v', value], { windowsHide: true }, (err, stdout) => {
+    trackChild(execFile('reg', ['query', key, '/v', value], { windowsHide: true }, (err, stdout) => {
       if (err) return resolve(null);
       const m = String(stdout).match(new RegExp(`${value}\\s+REG_(?:SZ|EXPAND_SZ)\\s+(.+)`, 'i'));
       resolve(m ? m[1].trim().replace(/\//g, '\\') : null);
-    });
+    }));
   });
 }
 async function epicRegistryValues() {
@@ -460,38 +460,46 @@ async function epicRegistryValues() {
 // Nome/arte reais para jogos Steam cujo manifesto traz "appid_XXXX":
 // API pública da loja (sem chave), com cache local para não repetir.
 async function enrichSteamNames(list) {
-  const pending = list.filter(g => g.source === 'steam' && g.needsName);
-  for (const g of pending) {
+  const pending = list.filter(g => g.source === 'steam'
+    && (g.needsName || g.namePending || isUselessSteamName(g.name, g.appid)));
+  let changed = 0;
+  const applyMeta = (g, meta) => {
+    g.name = meta.name; g.needsName = false; g.namePending = false;
+    if (meta.description) g.description = meta.description;
+    if (meta.type) { g.type = meta.type; g.isDlc = Boolean(meta.isDlc); g.parentAppid = meta.parentAppid || ''; }
+    Object.assign(g, steamCoverUrls(g.appid, { headerImage: meta.header || meta.headerImage,
+      capsuleImage: meta.capsuleImage, capsuleImageV5: meta.capsuleImageV5, iconUrl: meta.iconUrl }));
+    changed += 1;
+  };
+  const fetchOne = async g => {
     const cached = store.steamMeta[g.appid];
-    if (cached && cached.name) {
-      g.name = cached.name;
-      if (cached.type) { g.type = cached.type; g.isDlc = Boolean(cached.isDlc); g.parentAppid = cached.parentAppid || ''; }
-      if (cached.header) Object.assign(g, steamCoverUrls(g.appid, { headerImage: cached.header,
-        capsuleImage: cached.capsuleImage, capsuleImageV5: cached.capsuleImageV5, iconUrl: cached.iconUrl }));
-      continue;
+    if (cached && cached.name && !isUselessSteamName(cached.name, g.appid)) {
+      applyMeta(g, cached); return;
     }
-    if (cached && cached.failedAt && Date.now() - cached.failedAt < 7 * 24 * 3600 * 1000) continue;
+    // Falha recente espera 6h (era 7 dias: provisório "eterno"); a
+    // sync automática/rescan tenta de novo depois disso.
+    if (cached && cached.failedAt && Date.now() - cached.failedAt < 6 * 3600 * 1000) return;
     try {
       const url = `https://store.steampowered.com/api/appdetails?appids=${g.appid}&filters=basic&cc=br&l=portuguese`;
       const { ok, json } = await fetchJson(url, {}, 8000);
-      if (!ok) throw new Error('appdetails');
       const details = ok ? parseSteamAppDetails(json, g.appid) : null;
       if (details && details.name) {
-        g.name = details.name;
-        g.type = details.type || g.type || ''; g.isDlc = Boolean(details.isDlc);
-        g.parentAppid = details.parentAppid || '';
-        Object.assign(g, steamCoverUrls(g.appid, details));
         store.steamMeta[g.appid] = { name: details.name, type: details.type || '',
           isDlc: Boolean(details.isDlc), parentAppid: details.parentAppid || '',
           header: details.headerImage || '', capsuleImage: details.capsuleImage || '',
           capsuleImageV5: details.capsuleImageV5 || '', iconUrl: details.iconUrl || '',
-          at: Date.now() };
+          description: details.description || '', at: Date.now() };
+        applyMeta(g, store.steamMeta[g.appid]);
       } else {
         store.steamMeta[g.appid] = { failedAt: Date.now() };
       }
     } catch { store.steamMeta[g.appid] = { failedAt: Date.now() }; }
+  };
+  for (let i = 0; i < pending.length; i += 6) {
+    await Promise.allSettled(pending.slice(i, i + 6).map(fetchOne));
   }
   if (pending.length) saveStore();
+  return changed;
 }
 let steamRootsList = [];
 async function steamRoots() {
@@ -524,24 +532,25 @@ async function scanLocal() {
     // (era isso que deixava o ZZZ em placeholder eterno), com teto por
     // varredura e por sessão do app.
     let artBudget = 40;
+    const artQueue = [];
     for (const g of found) {
-      if ((g.source !== 'steam' && g.source !== 'epic') || !g.name) continue;
+      if ((g.source !== 'steam' && g.source !== 'epic') || !g.name
+          || g.namePending) continue;
       const key = artKeyFor(g.name);
       const cached = getArtCache(g.name);
       const state = artCacheState(cached);
-      if (!state.shouldRetry) {
-        const art = Art.artFromCacheEntry(cached);
-        if (art) { const { appid, ...rest } = art; Object.assign(g, rest); }
-        continue;
-      }
-      if (artBudget <= 0 || !artTracker.shouldAttempt(key)) {
-        // Sem orçamento: usa o cache incompleto como reserva.
+      if (!state.shouldRetry || artBudget <= 0 || !artTracker.shouldAttempt(key)) {
+        // Cache válido (ou sem orçamento): usa o que já tem como reserva.
         const art = cached && Art.artFromCacheEntry(cached);
         if (art) { const { appid, ...rest } = art; Object.assign(g, rest); }
         continue;
       }
       artBudget -= 1;
-      await findSteamArt(g, { artOnly: true }).catch(() => {});
+      artQueue.push(g);
+    }
+    for (let i = 0; i < artQueue.length; i += 6) {
+      await Promise.allSettled(artQueue.slice(i, i + 6)
+        .map(g => findSteamArt(g, { artOnly: true })));
     }
   }
   localGames = found;
@@ -554,8 +563,11 @@ function rebuildGames() {
   const enrich = g => {
     const a = account.find(x => x.id === g.id
       || S.normalizeName(x.name) === S.normalizeName(g.name));
-    if (!a) return { ...g, installed: true };
-    return { ...g, installed: true,
+    if (!a) return { ...g, installed: g.installed !== false };
+    const nameFix = (g.namePending || isUselessSteamName(g.name, g.appid))
+      && a.name && !a.namePending && !isUselessSteamName(a.name, a.appid)
+      ? { name: a.name, namePending: false, needsName: false } : {};
+    return { ...g, ...nameFix, installed: g.installed !== false,
       // appid numérico da conta ajuda conquistas locais de jogo de fora.
       appid: g.appid || (/^\d+$/.test(a.appid || '') ? a.appid : ''),
       accountPlaytimeMinutes: a.accountPlaytimeMinutes ?? g.accountPlaytimeMinutes ?? null,
@@ -598,10 +610,8 @@ function refreshLocalAchievements(force = false) {
   if (!force && now - lastLocalAchRefresh < 30000) return false;
   lastLocalAchRefresh = now;
   let discovered = null;
-  if (typeof H.discoverLocalAchievementAppIds === 'function') {
-    try { discovered = H.discoverLocalAchievementAppIds(process.env, fs) || {}; }
-    catch { discovered = null; }
-  }
+  try { discovered = H.discoverLocalAchievementAppIds(process.env, fs) || {}; }
+  catch { discovered = null; }
   const discoveredIds = discovered ? new Set(Object.keys(discovered).map(String)) : null;
   // Conquistas guardadas pelo próprio Hydra (LevelDB no AppData dele),
   // somente leitura, lidas uma vez por refresh.
@@ -700,21 +710,6 @@ async function findSteamArt(game, opts = {}) {
   } catch (e) { console.log('[arte] busca falhou:', e.message); }
   return cached ? applyArt(Art.artFromCacheEntry(cached)) : false;
 }
-function listExes(dir, depth = 0) {
-  let entries = [];
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
-  const out = [];
-  for (const e of entries) {
-    const full = path.join(dir, e.name);
-    if (e.isFile() && /\.exe$/i.test(e.name)) {
-      let size = 0; try { size = fs.statSync(full).size; } catch {}
-      out.push({ name: e.name, path: full, size });
-    } else if (e.isDirectory() && depth < 2 && !/^(redist|_commonredist|directx|dotnet|support)$/i.test(e.name)) {
-      out.push(...listExes(full, depth + 1));
-    }
-  }
-  return out;
-}
 // Varredura fora das lojas (v0.4.4): SÓ pastas de jogos conhecidas
 // (C:–F: \Games \Jogos \Game, %USERPROFILE%\Games/Jogos). Registro de
 // desinstalação, Program Files, Desktop e Downloads NÃO são mais fonte —
@@ -735,9 +730,7 @@ async function scanInstalled() {
     // v0.4.8: árvore inteira (até 8 níveis), vários jogos por pasta-mãe.
     extraFolders: store.gameFolders || [],
     knownPaths: localGames.map(g => g.installLocation).filter(Boolean),
-    onProgress: prog => {
-      scanProgress = { phase: prog.phase, found: prog.found || 0,
-        dirsVisited: prog.dirsVisited || 0, truncated: Boolean(prog.truncated) };
+    onProgress: () => {
       if (Date.now() - lastProgressAt > 800) { lastProgressAt = Date.now(); notify(); }
     } });
   const scanStats = found.stats || null;
@@ -752,9 +745,6 @@ async function scanInstalled() {
       if (key && !seen.has(key)) resolved.push(prev);
     }
   }
-  scanProgress = { phase: 'done', found: resolved.length,
-    dirsVisited: scanStats ? scanStats.dirsVisited || 0 : 0,
-    truncated: Boolean(scanStats && scanStats.truncated) };
   for (const g of resolved) {
     if (!/^\d+$/.test(g.appid || '')) {
       const detected = H.detectAppIdInInstallDir(g.installLocation);
@@ -794,10 +784,12 @@ function libraryRescan(withAccounts = true) {
       if (inv && inv.cache) store.artCache = inv.cache;
     } catch { /* cache segue como está */ }
     await scanGames(); notify();
+    await new Promise(r => setImmediate(r));
     try { await scanInstalled(); } catch (e) { console.log('[scan] falhou:', e.message); }
+    await new Promise(r => setImmediate(r));
     refreshLocalAchievements(true);
     rebuildGames(); notify();
-    if (withAccounts) await syncAccounts().catch(e => console.log('[contas] sync falhou:', e.message));
+    if (withAccounts) await syncAccounts().catch(e => { console.log('[contas] sync falhou:', e.message); });
     commit();
     return publicState();
   })().finally(() => { rescanning = null; });
@@ -830,14 +822,24 @@ function publicLastSession(rec) {
 }
 function publicState() {
   if (refreshLocalAchievements(false)) rebuildGames();
-  const playtime = {};
-  for (const s of store.sessions) if (s.durationSeconds) playtime[s.gameId] = (playtime[s.gameId] || 0) + s.durationSeconds;
+  const playtime = {}, lastSessionByGame = {};
+  for (const s of store.sessions) {
+    if (s.durationSeconds) playtime[s.gameId] = (playtime[s.gameId] || 0) + s.durationSeconds;
+    lastSessionByGame[s.gameId] = s; // sessões em ordem: a última vence
+  }
   return {
     games: games.map(g => {
       const ach = store.achievements[g.id] || store.localAch[g.id] || null;
       const custom = store.customCovers[g.id];
+      // Trava final de nome: número cru/appid/provisório legado nunca
+      // chega à tela, venha de onde vier (disco antigo incluso).
+      const namePending = Boolean(g.namePending || g.needsName)
+        || isUselessSteamName(g.name, g.appid);
       return {
         ...g,
+        name: namePending && isUselessSteamName(g.name, g.appid)
+          ? 'Buscando nome…' : g.name,
+        namePending,
         installed: Boolean(g.installed),
         accountPlaytimeMinutes: g.accountPlaytimeMinutes ?? null,
         achievementsSummary: ach && (ach.total || ach.unlocked)
@@ -847,37 +849,30 @@ function publicState() {
         cover: custom ? pathToFileURL(custom).href : (g.cover || null),
         hero: g.hero || null, logo: g.logo || null, header: g.header || null,
         favorite: store.favorites.includes(g.id),
-        todos: store.todos[g.id] || [],
         playtimeSeconds: playtime[g.id] || 0,
-        lastSession: publicLastSession(
-          [...store.sessions].reverse().find(s => s.gameId === g.id) || null),
-        lastFps: store.lastFps[g.id] || null,
+        lastSession: publicLastSession(lastSessionByGame[g.id] || null),
+        description: g.description || (store.steamMeta[g.appid] || {}).description || '',
         achievements: store.achievements[g.id] || null,
       };
     }),
     accounts: accountsState(),
     gameFolders: [...(store.gameFolders || [])],
-    // Diagnóstico discreto na Biblioteca: quantos jogos de cada fonte.
-    sourceCounts: {
-      steam: games.filter(g => g.source === 'steam').length,
-      epic: games.filter(g => g.source === 'epic').length,
-      account: games.filter(g => g.installed === false).length,
-      outside: games.filter(g => g.source === 'manual' || g.source === 'scan').length,
-    },
-    overlayHotkey: { ...overlayHotkey },
-    scanProgress: scanProgress ? { ...scanProgress } : null,
-    syncProgress: { steam: syncProgress.steam, epic: syncProgress.epic },
-    settings: {},
+    settings: getSettings(),
+    // Último jogo jogado pelo launcher (card largo da home); deriva das
+    // sessões p/ quem já jogava antes deste campo existir.
+    lastPlayedId: store.lastPlayedId
+      || (store.sessions.length ? store.sessions[store.sessions.length - 1].gameId : null),
+    fpsPermission: { needed: Boolean(store.fpsPermission && store.fpsPermission.needed),
+      message: (store.fpsPermission && store.fpsPermission.message) || '' },
     activeGameId: activeSession ? activeSession.gameId : null,
-    platform: process.platform,
   };
 }
 
 // ---------- Sessão / processos / PresentMon ----------
 function execText(cmd, args, timeout = 10000) {
   return new Promise(resolve => {
-    execFile(cmd, args, { windowsHide: true, timeout, maxBuffer: 16 * 1024 * 1024 },
-      (err, stdout) => resolve(err ? '' : String(stdout || '')));
+    trackChild(execFile(cmd, args, { windowsHide: true, timeout, maxBuffer: 16 * 1024 * 1024 },
+      (err, stdout) => resolve(err ? '' : String(stdout || ''))));
   });
 }
 // Lista detalhada: um PowerShell devolve processos (caminho, pai, data
@@ -912,8 +907,13 @@ function killPresentMon(session) {
   if (session.pmRestartTimer) { clearTimeout(session.pmRestartTimer); session.pmRestartTimer = null; }
   if (session.presentmon) {
     const pm = session.presentmon; session.presentmon = null;
-    try { pm.kill(); } catch {}
+    killChildTree(pm);
   }
+}
+function setFpsPermission(needed, message) {
+  store.fpsPermission = { needed: Boolean(needed), message: message || '' };
+  overlayData.fpsPermission = { ...store.fpsPermission };
+  saveStore(); notify();
 }
 function startPresentMon(session) {
   if (session.finishing || !session.pid) return;
@@ -936,7 +936,7 @@ function startPresentMon(session) {
     overlayData.status = session.fpsError; overlayData.fpsError = session.fpsError;
     overlayData.state = 'unavailable'; sendOverlay(); return;
   }
-  session.presentmon = child;
+  session.presentmon = trackChild(child);
   let buffer = '', header = null, handled = false; // novos a cada (re)início
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', chunk => {
@@ -952,6 +952,7 @@ function startPresentMon(session) {
     session.frames = session.fpsCtl.frames;
     const st = session.fpsCtl.status();
     if (st.fps) {
+      if (store.fpsPermission.needed) setFpsPermission(false, '');
       overlayData.fps = st.fps; overlayData.frameMs = st.frameMs;
       overlayData.status = st.reason; overlayData.fpsError = '';
       overlayData.state = 'measuring';
@@ -980,6 +981,7 @@ function startPresentMon(session) {
       return;
     }
     if (d.action === 'give-up' && d.error) {
+      if (d.error.needsElevation) setFpsPermission(true, d.error.reason);
       session.fpsError = d.error.reason;
       overlayData.status = d.error.hint ? `${d.error.reason} ${d.error.hint}` : d.error.reason;
       overlayData.fpsError = d.error.reason;
@@ -1034,8 +1036,12 @@ function checkAchievementFiles(session) {
   const fresh = H.diffUnlocked(session.achSnapshot, list);
   session.achSnapshot = list;
   if (list.length) {
+    // Arquivo local só lista desbloqueadas: total real vem do schema
+    // (refreshLocalAchievements); aqui preserva o total conhecido.
+    const prevAch = store.localAch[session.gameId] || {};
     store.localAch[session.gameId] = { unlocked: list.filter(a => a.achieved).length,
-      total: list.length, at: new Date().toISOString() };
+      total: prevAch.total ?? null, totalKnown: Boolean(prevAch.totalKnown),
+      at: new Date().toISOString() };
     saveStore(); notify();
   }
   for (const a of fresh) {
@@ -1061,6 +1067,12 @@ function emitAchievementUnlocked(game, apiName) {
   } else send(def);
 }
 function sendOverlayPeriodic(session) {
+  const ach = store.achievements[session.gameId] || store.localAch[session.gameId] || null;
+  overlayData.achievements = ach && (ach.total || ach.unlocked)
+    ? { unlocked: ach.unlocked || 0, total: ach.total || null } : null;
+  overlayData.sessionAchievements = session.achUnlockedSession || [];
+  overlayData.fpsPermission = { needed: Boolean(store.fpsPermission.needed),
+    message: store.fpsPermission.message || '' };
   const r = session.lastResult;
   const base = (r && r.countingSince) || session.startedAt;
   overlayData.startedAt = base;
@@ -1095,6 +1107,10 @@ async function pollSession() {
     // Silêncio do observador de F9 vira diagnóstico, não mistério.
     const sil = f9Supervisor.checkSilence();
     if (sil.silent) overlayHotkey.watcherError = sil.watcherError;
+    if (shouldAutoShowOverlay(session, r.confirmed)) {
+      session.overlayShownOnce = true;
+      showOverlay();
+    }
     if (r.justConfirmed && !session.record) {
       session.record = sessionRecord(session, null, r);
       store.sessions.push(session.record);
@@ -1148,8 +1164,6 @@ function finishSession(reason = 'ended') {
   if (session.record) Object.assign(session.record, record);
   else store.sessions.push(record);
   if (store.sessions.length > 500) store.sessions = store.sessions.slice(-500);
-  store.lastFps[session.gameId] = { ...(record.fps || {}), error: record.fpsError,
-    tips: record.tips, at: record.endedAt, hasData: Boolean(record.fps) };
   saveStore();
   // Conquistas Steam desbloqueadas durante a sessão entram no resumo:
   // relê a lista e filtra pelo horário de desbloqueio na janela.
@@ -1187,7 +1201,7 @@ function beginSession(game, knownPid, baseline) {
     state: knownPid ? 'running' : 'waiting',
     pid: knownPid || null, lastSeenAt: knownPid ? startedAt : null,
     frames: [], presentmon: null, pmRestartTimer: null,
-    finishing: false, alive: Boolean(knownPid), lastResult: null,
+    finishing: false, alive: Boolean(knownPid), lastResult: null, overlayShownOnce: false,
     fpsError: null, pollTimer: null, record: null,
     lastSaveAt: startedAt, polling: false, achCandidates: [], achMtimes: {}, achSnapshot: [], achUnlockedSession: [] };
   if (isWin && (appid || session.installLocation)) {
@@ -1198,6 +1212,7 @@ function beginSession(game, knownPid, baseline) {
     session.achSnapshot = H.readLocalAchievements(process.env, appid, session.installLocation).list;
   }
   activeSession = session;
+  store.lastPlayedId = game.id; saveStore();
   // Sessão nova começa com overlay fechado, gate limpo, janela do
   // overlay pré-criada (1º F9 não espera criar janela) e observador de
   // F9 de pé — inclusive "aguardando processo", que já conta como
@@ -1228,6 +1243,62 @@ function createMainWindow() {
     title: 'Lume Launcher', autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false } });
   mainWin.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  mainWin.on('close', e => {
+    // Fechar p/ tray só esconde; qualquer outro fechamento é saída de
+    // verdade (shutdownApp no before-quit mata ajudantes/tray).
+    if (!quitting && getSettings().closeToTray) {
+      e.preventDefault();
+      mainWin.hide();
+    }
+  });
+  mainWin.on('closed', () => {
+    mainWin = null;
+    // Sem isto, a janela do overlay (pré-criada e escondida) segurava o
+    // app vivo e invisível: window-all-closed nunca disparava, a trava
+    // de instância única ficava presa e reabrir não mostrava nada
+    // (bug "depois de fechado o app não abre mais").
+    if (!quitting && !getSettings().closeToTray) app.quit();
+  });
+}
+function showMainWindow() {
+  if (!mainWin || mainWin.isDestroyed()) createMainWindow();
+  if (mainWin.isMinimized()) mainWin.restore();
+  mainWin.show();
+  mainWin.focus();
+}
+// Tray só existe com closeToTray ligado. Sair da tray é saída de
+// verdade: app.quit() -> before-quit -> shutdownApp (destrói a tray,
+// mata ajudantes, libera a trava). A tray nunca recria o bug 1.
+async function ensureTray() {
+  if (tray || !isWin) return tray;
+  let icon = nativeImage.createEmpty();
+  try { icon = await app.getFileIcon(process.execPath, { size: 'small' }); } catch {}
+  if (tray) return tray; // corrida: outra chamada criou enquanto esperava
+  tray = new Tray(icon);
+  tray.setToolTip('Lume Launcher');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Abrir', click: () => showMainWindow() },
+    { type: 'separator' },
+    { label: 'Sair', click: () => app.quit() },
+  ]));
+  tray.on('click', () => showMainWindow());
+  tray.on('double-click', () => showMainWindow());
+  return tray;
+}
+function destroyTray() {
+  if (tray) { try { tray.destroy(); } catch {} tray = null; }
+}
+// Aplica settings persistidas ao SO/janela. openAtLogin só no app
+// empacotado (em dev registraria o electron.exe cru).
+function applySettings() {
+  const s = getSettings();
+  if (s.closeToTray) ensureTray().catch(() => {});
+  else destroyTray();
+  if (isWin && app.isPackaged) {
+    try {
+      app.setLoginItemSettings({ openAtLogin: s.openAtLogin, path: process.execPath });
+    } catch {}
+  }
 }
 function createOverlayWindow() {
   const { workArea } = screen.getPrimaryDisplay();
@@ -1268,18 +1339,11 @@ function hideOverlay() {
 // SÓ abre com sessão de jogo ativa — sem sessão, qualquer fonte (F9 pelo
 // atalho global, observador ou IPC) só garante que ele está fechado.
 // Abrir/fechar o overlay nunca toca na sessão/horas/FPS.
-function toggleOverlay(source = 'button') {
-  if (!canOpenOverlay(activeSession)) {
-    hideOverlay();
-    notify();
-    return false;
-  }
+function showOverlay() {
+  if (!canOpenOverlay(activeSession)) { hideOverlay(); return false; }
   const win = ensureOverlayWindow();
   if (!win) return false;
-  overlayHotkey.lastToggleAt = Date.now();
-  if (win.isVisible()) {
-    win.hide();
-  } else {
+  if (!win.isVisible()) {
     // Canto superior esquerdo do monitor onde o cursor está (em geral o
     // do jogo, em setup com mais de um monitor).
     try {
@@ -1295,6 +1359,19 @@ function toggleOverlay(source = 'button') {
   overlayHotkey.visible = win.isVisible();
   overlayData.visible = overlayHotkey.visible;
   sendOverlay();
+  return overlayHotkey.visible;
+}
+function toggleOverlay(source = 'button') {
+  if (!canOpenOverlay(activeSession)) {
+    hideOverlay();
+    notify();
+    return false;
+  }
+  const win = ensureOverlayWindow();
+  if (!win) return false;
+  overlayHotkey.lastToggleAt = Date.now();
+  if (win.isVisible()) hideOverlay();
+  else showOverlay();
   notify(); // diagnóstico do F9 ao vivo no estado
   return overlayHotkey.visible;
 }
@@ -1336,7 +1413,7 @@ function startF9Watcher(session) {
     notify();
     return;
   }
-  const watcher = { child, session, stopping: false };
+  const watcher = { child: trackChild(child), session, stopping: false };
   f9Watcher = watcher;
   f9Supervisor.noteStart();
   overlayHotkey.watcherRunning = true;
@@ -1404,7 +1481,7 @@ function stopF9Watcher() {
   overlayHotkey.watcherReady = false;
   if (!watcher) return;
   watcher.stopping = true;
-  try { if (!watcher.child.killed) watcher.child.kill(); } catch {}
+  killChildTree(watcher.child);
 }
 // F9 global (reserva do observador): se já está registrado por nós, não
 // desregistra à toa; senão tenta e retenta algumas vezes (outro app pode
@@ -1476,10 +1553,6 @@ const isSteamLoginUrl = url => {
 // jogo. Ela traz nome/ícone (não o apiName do emulador), então o cache
 // guarda a lista de defs e o casamento com o arquivo local é por nome
 // normalizado (com variantes sem prefixo ACH_/achievement_).
-const normAchName = s => String(s || '').normalize('NFD')
-  .replace(/[\u0300-\u036f]/g, '').toLowerCase()
-  .replace(/^(ach|achievement)[ _-]/, '')
-  .replace(/[^a-z0-9]+/g, ' ').trim();
 const schemaFetchInFlight = new Set();
 async function fetchSteamAchievementDefs(appid) {
   const cached = store.schemaCache[appid];
@@ -1500,7 +1573,7 @@ async function fetchSteamAchievementDefs(appid) {
       icon: a.icon || '', icongray: a.iconGray || a.icongray || '' }));
     if (defList.length) {
       const defs = {};
-      for (const d of defList) defs[normAchName(d.displayName)] = d;
+      for (const d of defList) defs[H.normalizeAchievementName(d.displayName)] = d;
       store.schemaCache[appid] = { defs, defList, at: Date.now() };
       saveStore();
       return store.schemaCache[appid];
@@ -1523,16 +1596,13 @@ function ensureAchievementSchema(appid) {
     .catch(() => {})
     .finally(() => schemaFetchInFlight.delete(appid));
 }
-async function fetchSteamSchema(appid) {
-  return (await fetchSteamAchievementDefs(appid)).defs || {};
-}
 function findAchievementDef(appid, apiName) {
   const cache = store.schemaCache[appid] || {};
   const defs = cache.defs || {};
   if (defs[apiName]) return defs[apiName]; // cache antigo por apiName
-  const target = normAchName(apiName);
+  const target = H.normalizeAchievementName(apiName);
   if (defs[target]) return defs[target];
-  return (cache.defList || []).find(d => normAchName(d.displayName) === target) || null;
+  return (cache.defList || []).find(d => H.normalizeAchievementName(d.displayName) === target) || null;
 }
 // Janela de login oficial da Epic. Nunca pede senha no app: quem captura
 // é a página oficial; interceptamos só o retorno.
@@ -1554,6 +1624,19 @@ function authWindow(url, title, onNavigate) {
   });
 }
 let steamSyncPromise = null, steamConnectPromise = null, epicSyncPromise = null;
+let steamNameRetryTimer = null;
+function scheduleSteamNameRetry(plan) {
+  if (steamNameRetryTimer) { clearTimeout(steamNameRetryTimer); steamNameRetryTimer = null; }
+  if (!plan || !plan.nextRetryAt) return;
+  const delay = Math.min(Math.max(plan.nextRetryAt - Date.now(), 60000), 6 * 3600 * 1000);
+  steamNameRetryTimer = setTimeout(() => {
+    steamNameRetryTimer = null;
+    if (store.accounts.steam.connected) {
+      syncSteam().catch(e => { console.log('[steam] retry de nomes falhou:', e.message); });
+    }
+  }, delay);
+  if (steamNameRetryTimer.unref) steamNameRetryTimer.unref();
+}
 function syncSteam() {
   if (steamSyncPromise) return steamSyncPromise;
   steamSyncPromise = doSyncSteam().finally(() => { steamSyncPromise = null; });
@@ -1575,9 +1658,7 @@ async function doSyncSteam() {
     if (!userdata.ok) throw Object.assign(new Error('userdata'), { status: userdata.status });
     let parsed = null;
     try { parsed = JSON.parse(userdata.text); } catch { /* parser aceita texto */ }
-    const rawAppids = typeof A.parseDynamicStoreUserdata === 'function'
-      ? A.parseDynamicStoreUserdata(parsed !== null ? parsed : userdata.text)
-      : ((parsed && parsed.rgOwnedApps) || []);
+    const rawAppids = A.parseDynamicStoreUserdata(parsed !== null ? parsed : userdata.text);
     const appids = [...new Set((rawAppids || []).map(String).filter(id => /^\d+$/.test(id)))];
     if (!appids.length) { st.error = STEAM_EXPIRED; return; }
     // Página de jogos da conta: nomes, horas e resumo de conquistas.
@@ -1586,8 +1667,7 @@ async function doSyncSteam() {
     let pageGames = [];
     try {
       const page = await steamFetchText('https://steamcommunity.com/my/games/?tab=all', 25000);
-      if (page.ok && !isSteamLoginUrl(page.url)
-          && typeof A.parseSteamGamesPage === 'function') {
+      if (page.ok && !isSteamLoginUrl(page.url)) {
         pageGames = A.parseSteamGamesPage(page.text) || [];
       }
     } catch (e) { console.log('[steam] página de jogos indisponível:', e.message); }
@@ -1598,14 +1678,16 @@ async function doSyncSteam() {
     const prevByAppid = new Map(store.accountGames.steam.map(g => [String(g.appid), g]));
     for (const appid of appids) {
       const meta = metaByAppid[appid] || (metaByAppid[appid] = { appid });
-      if (!meta.name) {
+      if (!meta.name || isUselessSteamName(meta.name, appid)) {
+        meta.name = '';
         const prev = prevByAppid.get(appid);
         const cached = store.steamMeta[appid];
-        if (prev && prev.name) {
+        if (prev && prev.name && !prev.namePending
+            && !isUselessSteamName(prev.name, appid)) {
           meta.name = prev.name;
           if (meta.playtimeMinutes == null) meta.playtimeMinutes = prev.accountPlaytimeMinutes;
           if (!meta.lastPlayedUnix) meta.lastPlayedUnix = prev.lastPlayedUnix;
-        } else if (cached && cached.name) meta.name = cached.name;
+        } else if (cached && cached.name && !isUselessSteamName(cached.name, appid)) meta.name = cached.name;
       }
     }
     // Tipo/DLC/arte já conhecidos do cache entram no meta da conta.
@@ -1621,24 +1703,22 @@ async function doSyncSteam() {
       if (!meta.capsuleImage && cached.capsuleImage) meta.capsuleImage = cached.capsuleImage;
       if (!meta.capsuleImageV5 && cached.capsuleImageV5) meta.capsuleImageV5 = cached.capsuleImageV5;
       if (!meta.iconUrl && cached.iconUrl) meta.iconUrl = cached.iconUrl;
+      if (!meta.description && cached.description) meta.description = cached.description;
       if (cached.failedAt) meta.failedAt = cached.failedAt;
       if (cached.notFound) meta.notFound = true;
     }
     // Nome/tipo de TODOS os appids, sem teto que exija apertar de novo
     // (v0.4.8): o planejador devolve todos os lotes; busca em background
-    // com concorrência limitada e progresso visível até completar.
+    // com concorrência limitada até completar.
     // failedAt recente vai p/ deferred e não consome vaga dos demais.
     const plan = A.planSteamMetadata(appids, metaByAppid,
       { batchSize: 25, concurrency: 6 });
-    syncProgress.steam = { complete: plan.complete, total: plan.total };
     notify();
-    let completedMeta = plan.complete;
     for (const batch of plan.batches) {
       await Promise.allSettled(batch.map(async appid => {
         const url = `https://store.steampowered.com/api/appdetails?appids=${appid}&filters=basic&cc=br&l=portuguese`;
         const { ok, json } = await fetchJson(url, {}, 8000);
-        const meta = ok && typeof A.steamMetaFromAppDetails === 'function'
-          ? A.steamMetaFromAppDetails(appid, json) : null;
+        const meta = ok ? A.steamMetaFromAppDetails(appid, json) : null;
         if (meta && meta.name) {
           Object.assign(metaByAppid[appid], { name: meta.name,
             type: meta.type || '', isDlc: Boolean(meta.isDlc),
@@ -1646,7 +1726,7 @@ async function doSyncSteam() {
             headerImage: meta.headerImage || meta.header || '',
             capsuleImage: meta.capsuleImage || '',
             capsuleImageV5: meta.capsuleImageV5 || '',
-            iconUrl: meta.iconUrl || '' });
+            iconUrl: meta.iconUrl || '', description: meta.description || '' });
           store.steamMeta[appid] = { ...meta, header: meta.headerImage || meta.header || '' };
         } else if (meta && meta.notFound) {
           store.steamMeta[appid] = { notFound: true, failedAt: meta.failedAt || Date.now() };
@@ -1655,18 +1735,15 @@ async function doSyncSteam() {
           store.steamMeta[appid] = { failedAt: Date.now() };
         }
       }));
-      completedMeta += batch.length;
-      syncProgress.steam = { complete: Math.min(completedMeta, plan.total),
-        total: plan.total };
       // Conjunto já completo e estável desde o 1º lote (provisório com
       // nome honesto); cada lote só enriquece nome/tipo/arte.
       store.accountGames.steam = A.replaceAccountGames(
         store.accountGames.steam, A.steamAccountGames(appids, metaByAppid)).games;
-      commit();
+      rebuildGames(); notify(); // grava no fim (finally/commit)
     }
     store.accountGames.steam = A.replaceAccountGames(
       store.accountGames.steam, A.steamAccountGames(appids, metaByAppid)).games;
-    syncProgress.steam = null;
+    scheduleSteamNameRetry(plan);
     // Resumo de conquistas da página alimenta o card quando ainda não há
     // lista detalhada salva.
     for (const g of pageGames) {
@@ -1681,7 +1758,7 @@ async function doSyncSteam() {
       }
     }
     // Persona pelo XML público do perfil (sem sessão, sem chave).
-    if (st.steamId && typeof A.parseSteamProfileXml === 'function') {
+    if (st.steamId) {
       try {
         const { ok, text } = await fetchJson(
           `https://steamcommunity.com/profiles/${st.steamId}/?xml=1`, {}, 10000);
@@ -1694,10 +1771,7 @@ async function doSyncSteam() {
     st.lastSync = Date.now();
     st.error = '';
   } catch (e) {
-    st.error = typeof A.classifySteamError === 'function'
-      ? A.classifySteamError({ status: e.status, error: e }).message
-      : 'Sem conexão com a Steam agora. Sua biblioteca salva foi mantida. (código: rede)';
-    syncProgress.steam = null;
+    st.error = A.classifySteamError({ status: e.status, error: e }).message;
     console.log('[steam] sync falhou:', e.message);
   } finally {
     accountSyncing.steam = false;
@@ -1841,21 +1915,20 @@ async function epicTokenRequest(params) {
 async function ensureEpicToken(forceRefresh = false) {
   const tok = loadEpicAuth();
   if (!tok) return null;
-  const state = typeof A.epicTokenState === 'function'
-    ? A.epicTokenState(tok) : { valid: tok.expiresAt - Date.now() > 60000 };
+  const state = A.epicTokenState(tok);
   if (state.valid && !forceRefresh) return tok;
   if (!tok.refreshToken) {
-    if (forceRefresh) throw Object.assign(new Error('sem refresh'), { status: 401 });
+    if (forceRefresh) throw Object.assign(new Error('sem refresh'), { status: 401, phase: 'token' });
     return state.valid ? tok : null;
   }
   const { ok, status, json } = await epicTokenRequest(
-    { grant_type: 'refresh_token', refresh_token: tok.refreshToken });
+    { grant_type: 'refresh_token', refresh_token: tok.refreshToken })
+    .catch(e => { e.phase = 'token'; throw e; });
   const fresh = ok ? A.parseEpicToken(json) : null;
   // mergeEpicToken: refresh pode omitir refresh_token/displayName —
   // salvar cru apagava a sessão e o sync seguinte morria (v0.4.8).
-  const merged = fresh && typeof A.mergeEpicToken === 'function'
-    ? A.mergeEpicToken(tok, fresh) : fresh;
-  if (!merged) throw Object.assign(new Error('refresh'), { status: status || 401 });
+  const merged = fresh ? A.mergeEpicToken(tok, fresh) : null;
+  if (!merged) throw Object.assign(new Error('refresh'), { status: status || 401, json, phase: 'token' });
   saveEpicAuth(merged); saveStore();
   return merged;
 }
@@ -1871,7 +1944,9 @@ async function doSyncEpic() {
   notify();
   try {
     let tok = await ensureEpicToken();
-    if (!tok) throw Object.assign(new Error('sem token'), { status: 401 });
+    if (!tok || !tok.accountId) {
+      throw Object.assign(new Error('sem token'), { status: 401, phase: 'token' });
+    }
     const fetchPage = async (req, token) => fetchJson(
       A.epicEntitlementsUrl(token.accountId, req),
       { headers: { Authorization: `bearer ${token.accessToken}`,
@@ -1894,16 +1969,17 @@ async function doSyncEpic() {
       if (!ok) throw Object.assign(new Error('entitlements'), { status, json });
       pager.acceptPage(json);
       const st = pager.stats();
-      syncProgress.epic = { complete: st.unique, total: st.total || st.unique };
       notify();
     }
     const stats = pager.stats();
     const ents = pager.entitlements();
-    if (stats.stalled || stats.truncated || stats.malformedPages) {
-      // Biblioteca parcial não substitui a salva fingindo estar completa.
+    const incomplete = A.epicPaginationIncomplete(stats);
+    if (incomplete) {
+      // Biblioteca parcial NUNCA substitui a completa salva (antes só o
+      // caso vazio era barrado e o parcial apagava o resto em silêncio).
       console.log('[epic] paginação incompleta:', JSON.stringify(stats));
-      if (!ents.length && store.accountGames.epic.length) {
-        ep.error = 'A Epic respondeu de forma incompleta agora. Sua biblioteca salva foi mantida. Tente de novo em alguns minutos.';
+      if (store.accountGames.epic.length) {
+        ep.error = 'A Epic respondeu de forma incompleta agora, então mantive sua biblioteca salva. Tente sincronizar de novo em alguns minutos.';
         return;
       }
     }
@@ -1915,8 +1991,9 @@ async function doSyncEpic() {
     // id que o catálogo não devolve (não busca o mesmo id morto sempre).
     const headers = { Authorization: `bearer ${tok.accessToken}`, 'User-Agent': A.EPIC_UA };
     const plan = A.planEpicCatalog(ents, store.epicCatalog, { batchSize: 50 });
+    let catalogError = '';
     for (const batch of plan.batches) {
-      const { ok, json } = await fetchJson(
+      const { ok, status, json } = await fetchJson(
         A.epicCatalogBulkUrl(batch, { country: 'BR', locale: 'pt-BR' }),
         { headers }, 30000);
       if (ok && json) {
@@ -1926,22 +2003,26 @@ async function doSyncEpic() {
             store.epicCatalog[id] = { missing: true, at: Date.now() };
           }
         }
+      } else if (!catalogError) {
+        // Catálogo falho não é sync perfeito: jogos entram (nome do
+        // entitlement/herdado), mas o erro exato fica no estado.
+        catalogError = status
+          ? `Biblioteca da Epic sincronizada, mas nomes/capas de alguns jogos não vieram agora (código: HTTP ${status}). Tente sincronizar de novo.`
+          : 'Biblioteca da Epic sincronizada, mas nomes/capas de alguns jogos não vieram agora (código: rede). Tente sincronizar de novo.';
       }
     }
     store.accountGames.epic = A.replaceAccountGames(
       store.accountGames.epic, A.epicAccountGames(ents, store.epicCatalog)).games;
     ep.displayName = tok.displayName || ep.displayName;
     ep.accountId = tok.accountId || ep.accountId;
-    ep.lastSync = Date.now(); ep.error = '';
-    syncProgress.epic = null;
+    ep.lastSync = Date.now();
+    ep.error = catalogError
+      || (incomplete ? 'A Epic respondeu de forma incompleta; mostrei o que veio. Tente sincronizar de novo em alguns minutos.' : '');
   } catch (e) {
-    const classified = typeof A.classifyEpicError === 'function'
-      ? A.classifyEpicError({ status: e.status, json: e.json, error: e })
-      : null;
-    if (classified && classified.needsReconnect) ep.connected = false;
-    ep.error = classified ? classified.message
-      : 'Sem conexão com a Epic agora. Sua biblioteca salva foi mantida. (código: rede)';
-    syncProgress.epic = null;
+    const classified = A.classifyEpicError(
+      { status: e.status, json: e.json, error: e, phase: e.phase });
+    if (classified.needsReconnect) ep.connected = false;
+    ep.error = classified.message;
     console.log('[epic] sync falhou:', e.message, e.status || '');
   } finally {
     accountSyncing.epic = false;
@@ -1967,7 +2048,7 @@ async function connectEpic() {
     { grant_type: 'authorization_code', code });
   const tok = ok ? A.parseEpicToken(json) : null;
   if (!tok) {
-    ep.error = status ? `A Epic não aceitou o login (código: HTTP ${status}). Tente de novo.` : 'Sem conexão com a Epic agora. (código: rede)';
+    ep.error = A.classifyEpicError({ status, json, phase: 'token' }).message;
     saveStore(); notify(); return accountsState();
   }
   saveEpicAuth(tok);
@@ -1992,11 +2073,12 @@ async function syncAccounts() {
 // Conquistas sem chave: Steam pela sessão da partição (página de stats
 // da conta), jogo de fora pelos arquivos locais do emulador primeiro.
 async function fetchAchievements(game) {
-  if (game.source === 'epic') return fetchEpicAchievements(game);
+  const effSource = game.storeSource || game.source;
+  if (effSource === 'epic') return fetchEpicAchievements();
   const appid = /^\d+$/.test(game.appid || '') ? String(game.appid) : '';
   const local = isWin ? H.readLocalAchievements(process.env, appid, game.installLocation)
     : { list: [], files: [], reason: '' };
-  if (game.source === 'steam') {
+  if (effSource === 'steam') {
     if (appid && store.accounts.steam.connected) {
       // Cache válido (sucesso 6h, erro 15min) não martela a Steam.
       const cached = store.achievements[game.id];
@@ -2059,28 +2141,10 @@ async function localAchievementsResult(game, localList) {
   saveStore(); notify();
   return result;
 }
-async function fetchEpicAchievements(game) {
-  // Tentativa com o token da conta (EOS v2). Na prática a Epic não expõe
-  // conquistas do jogador de forma confiável p/ o cliente do launcher
-  // (exige deployment/productUserId do jogo) — sem inventar dado.
-  try {
-    const tok = store.accounts.epic.connected ? await ensureEpicToken() : null;
-    if (tok && game.namespace) {
-      const url = `https://api.epicgames.dev/epic/achievements/v2/${encodeURIComponent(game.namespace)}/users/${encodeURIComponent(tok.accountId)}/achievements`;
-      const { ok, json } = await fetchJson(url,
-        { headers: { Authorization: `Bearer ${tok.accessToken}` } }, 12000);
-      const arr = ok && Array.isArray(json) ? json : (ok && json && json.achievements) || null;
-      if (Array.isArray(arr) && arr.length) {
-        const list = arr.map(a => ({ name: a.name || a.achievementId || 'Conquista',
-          description: a.description || '', achieved: Boolean(a.unlocked || a.progress >= 100),
-          unlockTime: null, icon: a.icon || '', iconGray: '' }));
-        const result = { total: list.length, unlocked: list.filter(a => a.achieved).length,
-          list, at: new Date().toISOString(), source: 'epic' };
-        store.achievements[game.id] = result; saveStore(); notify();
-        return result;
-      }
-    }
-  } catch (e) { console.log('[epic] conquistas indisponíveis:', e.message); }
+// A Epic não expõe conquistas do jogador por API confiável p/ o
+// cliente do launcher (exige deployment/productUserId do jogo): erro
+// honesto apontando o overlay dela, sem inventar dado.
+function fetchEpicAchievements() {
   return { error: 'A Epic não expõe suas conquistas por API confiável. Veja no launcher da Epic (Shift+F3 no jogo).' };
 }
 
@@ -2089,9 +2153,7 @@ ipcMain.handle('state:get', () => publicState());
 ipcMain.handle('update:get', () => updateState);
 ipcMain.handle('update:check', () => checkForUpdates());
 ipcMain.handle('update:install', () => applyPendingUpdate());
-ipcMain.handle('games:rescan', () => libraryRescan());
 ipcMain.handle('library:rescan', () => libraryRescan());
-ipcMain.handle('overlay:toggle', () => toggleOverlay('button'));
 ipcMain.handle('account:steam-connect', () => connectSteam());
 ipcMain.handle('account:steam-disconnect', () => disconnectSteam());
 ipcMain.handle('account:epic-connect', () => connectEpic());
@@ -2099,11 +2161,6 @@ ipcMain.handle('account:epic-disconnect', () => disconnectEpic());
 ipcMain.handle('account:sync', () => syncAccounts());
 ipcMain.handle('game:favorite', (_e, id) => {
   store.favorites = store.favorites.includes(id) ? store.favorites.filter(f => f !== id) : [...store.favorites, id];
-  saveStore(); return publicState();
-});
-ipcMain.handle('game:todos', (_e, id, todos) => {
-  store.todos[id] = (Array.isArray(todos) ? todos : []).slice(0, 100)
-    .map(t => ({ text: String(t.text || '').slice(0, 200), done: Boolean(t.done) })).filter(t => t.text);
   saveStore(); return publicState();
 });
 ipcMain.handle('game:add-manual', async () => {
@@ -2158,7 +2215,6 @@ function removeGame(id) {
   return publicState();
 }
 ipcMain.handle('game:remove', (_e, id) => removeGame(id));
-ipcMain.handle('game:remove-manual', (_e, id) => removeGame(id));
 ipcMain.handle('game:set-cover', async (_e, id) => {
   const res = await dialog.showOpenDialog(mainWin, { title: 'Escolha a capa do jogo',
     filters: [{ name: 'Imagem', extensions: ['jpg', 'jpeg', 'png', 'webp'] }],
@@ -2172,25 +2228,53 @@ ipcMain.handle('game:set-cover', async (_e, id) => {
 ipcMain.handle('game:install', async (_e, id) => {
   const game = games.find(g => g.id === id);
   if (!game) throw new Error('Jogo não encontrado. Atualize a biblioteca.');
-  if (game.source === 'steam' && game.appid) {
+  const effSource = game.storeSource || game.source;
+  if (effSource === 'steam' && game.appid) {
     await shell.openExternal(`steam://install/${game.appid}`);
-  } else if (game.source === 'epic' && game.namespace && game.catalogItemId && game.appid) {
+  } else if (effSource === 'epic' && game.namespace && game.catalogItemId && game.appid) {
     const target = [game.namespace, game.catalogItemId, game.appid].map(encodeURIComponent).join('%3A');
     await shell.openExternal(`com.epicgames.launcher://apps/${target}?action=install`);
-  } else if (game.source === 'epic') {
+  } else if (game.storeUrl || game.url) {
+    // Owned via catálogo (Epic/GOG): abre a página da loja.
+    await shell.openExternal(game.storeUrl || game.url);
+  } else if (effSource === 'epic') {
     await shell.openExternal('com.epicgames.launcher://apps/');
   } else throw new Error('Instalação automática só para jogos da Steam/Epic.');
   return publicState();
 });
-ipcMain.handle('settings:save', () => {
-  // Sem chave/ID da Steam p/ salvar: login é só clicar e entrar na
-  // página oficial. Handler mantido p/ compatibilidade; só purga legado.
-  if (store.settings) {
-    delete store.settings.steamApiKey;
-    delete store.settings.steamId;
-  }
+ipcMain.handle('settings:save', (_e, s) => {
+  store.settings = normalizeSettings(s, getSettings());
   saveStore();
+  applySettings();
+  notify();
   return publicState();
+});
+
+// ---------- Elevação FPS ----------
+// Elevação SÓ a pedido do usuário (nunca sozinha): um ajudante
+// desacoplado espera este processo sair (libera a trava de instância
+// única) e relança o exe com -Verb RunAs (UAC). Se o usuário cancelar
+// o UAC, o launcher fica fechado e é só abrir de novo — por isso a
+// mensagem avisa antes. Em dev não faz sentido (exe é o Electron cru).
+ipcMain.handle('fps:request-elevation', async () => {
+  if (!isWin || !app.isPackaged) {
+    return { ok: false, message: 'Reabrir como administrador só funciona na versão instalada do launcher.' };
+  }
+  const script = [
+    `$p = Get-Process -Id ${process.pid} -ErrorAction SilentlyContinue`,
+    'if ($p) { $p.WaitForExit() }',
+    `Start-Process -FilePath '${process.execPath.replace(/'/g, "''")}' -Verb RunAs`,
+  ].join('; ');
+  try {
+    const child = spawn('powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script],
+      { detached: true, stdio: 'ignore', windowsHide: true });
+    child.unref();
+  } catch (e) {
+    return { ok: false, message: `Não consegui pedir a elevação: ${e.message}` };
+  }
+  setTimeout(() => { shutdownApp(); app.exit(0); }, 400);
+  return { ok: true, message: 'Reabrindo o launcher como administrador… aceite o aviso do Windows (UAC). Se cancelar, abra o launcher de novo normalmente.' };
 });
 ipcMain.handle('game:launch', async (_e, id) => {
   const game = games.find(g => g.id === id);
@@ -2215,7 +2299,7 @@ ipcMain.handle('game:launch', async (_e, id) => {
     await shell.openExternal(game.launchUri);
     beginSession(game, null, baseline);
   } else throw new Error('Não há forma de abrir este jogo.');
-  if (mainWin) mainWin.minimize();
+  if (mainWin && getSettings().minimizeOnLaunch) mainWin.minimize();
   return publicState();
 });
 ipcMain.handle('game:achievements', async (_e, id) => {
@@ -2232,13 +2316,7 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (mainWin && !mainWin.isDestroyed()) {
-      if (mainWin.isMinimized()) mainWin.restore();
-      mainWin.show();
-      mainWin.focus();
-    }
-  });
+  app.on('second-instance', () => { if (!quitting) showMainWindow(); });
 }
 
 app.whenReady().then(async () => {
@@ -2247,22 +2325,32 @@ app.whenReady().then(async () => {
   readStartupUpdateResult();
   loadStore();
   rebuildGames(); // biblioteca salva aparece na hora
+  applySettings();
   createMainWindow();
   createOverlayWindow();
   registerOverlayHotkey();
   if (app.isPackaged) setTimeout(() => { checkForUpdates(); }, 3000);
   // Varredura completa + sync das contas sem travar a abertura.
-  setTimeout(() => { libraryRescan().catch(e => console.log('[scan] inicial falhou:', e.message)); }, 800);
+  setTimeout(() => { libraryRescan().catch(e => { console.log('[scan] inicial falhou:', e.message); }); }, 800);
   // Sync automática das contas enquanto o launcher estiver aberto
   // (v0.4.8): abrir já sincroniza (libraryRescan acima) e depois a
   // cada 30 min, sem precisar apertar botão. Silenciosa em falha.
   const autoSyncTimer = setInterval(() => {
     if (store.accounts.steam.connected || store.accounts.epic.connected) {
-      syncAccounts().catch(e => console.log('[contas] sync automática falhou:', e.message));
+      syncAccounts().catch(e => { console.log('[contas] sync automática falhou:', e.message); });
     }
+    // Nomes de instalados que falharam antes completam sem rescan manual.
+    enrichSteamNames(localGames)
+      .then(changed => { if (changed) commit(); })
+      .catch(() => {});
   }, 30 * 60 * 1000);
   if (autoSyncTimer.unref) autoSyncTimer.unref();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createMainWindow(); });
 });
-app.on('will-quit', () => { stopF9Watcher(); globalShortcut.unregisterAll(); });
-app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('before-quit', () => shutdownApp());
+app.on('will-quit', () => shutdownApp());
+app.on('window-all-closed', () => {
+  // Com closeToTray a janela principal só esconde (não fecha), então
+  // chegar aqui sem tray é saída; com tray, Sair passa por app.quit().
+  if (process.platform !== 'darwin' && !getSettings().closeToTray) app.quit();
+});
