@@ -170,7 +170,7 @@ test('appid na pasta do jogo + motivo quando não há fonte', () => {
   assert.equal(res.list.length, 0);
   assert.match(res.reason, /emuladores/);
   assert.match(res.reason, /Hydra/);
-  assert.deepEqual(res.summary, { unlocked: 0, total: 0 });
+  assert.deepEqual(res.summary, { unlocked: 0, total: 0, totalKnown: false });
 });
 test('readLocalAchievements junta emulador + Hydra pelo appid', () => {
   const env = { APPDATA: 'C:\\Users\\Erik\\AppData\\Roaming', PUBLIC: 'C:\\Users\\Public' };
@@ -198,4 +198,126 @@ test('readLocalAchievements junta emulador + Hydra pelo appid', () => {
   assert.equal(res.summary.total, 2);
   assert.equal(res.summary.unlocked, 1);
   assert.equal(res.reason, '');
+});
+
+// ---------- v0.4.6: total real via schema público, nunca inferido ----------
+test('schema público: parse de achieveRow com bloqueadas e ícones', () => {
+  const schema = H.parseSteamAchievementSchemaPage(fx('steam-achievements-schema.html'));
+  assert.equal(schema.length, 5);
+  assert.deepEqual(schema.map(d => d.name),
+    ['Primeiro Sangue', 'Caçador de Chefes', 'Final Secreto', 'Varredor Lunar', 'Sem Dano']);
+  assert.equal(schema[0].description, 'Derrote o primeiro chefe & avance');
+  assert.match(schema[0].icon, /aaa111\.jpg$/);
+  assert.match(schema[0].iconGray, /aaa111_gray\.jpg$/); // derivado do colorido
+  assert.match(schema[1].icon, /bbb222\.jpg$/); // derivado do cinza
+  assert.match(schema[1].iconGray, /bbb222_gray\.jpg$/);
+  assert.ok(schema.every(d => d.achieved === false));
+  // Página de login/erro não vira schema (total nunca inventado).
+  assert.deepEqual(H.parseSteamAchievementSchemaPage(fx('steam-achievements-login.html')), []);
+  assert.deepEqual(H.parseSteamAchievementSchemaPage(''), []);
+});
+test('cruzamento schema x local: nome, englishName, ícone e sem par', () => {
+  const schema = H.parseSteamAchievementSchemaPage(fx('steam-achievements-schema.html'));
+  schema[1].englishName = 'Boss Slayer';
+  const local = [
+    // Casa pelo nome exibido local (Hydra traz displayName).
+    { apiName: 'ACH_FIRST_BLOOD', name: 'Primeiro Sangue', achieved: true, unlockTime: 111 },
+    // Casa pelo englishName (apiName do emulador é em inglês).
+    { apiName: 'ACH_BOSS_SLAYER', achieved: true, unlockTime: 222 },
+    // Casa pelo arquivo do ícone.
+    { apiName: 'ACH_XYZ', achieved: true, unlockTime: 333,
+      icon: 'https://cdn.example/apps/1234560/ddd444.jpg' },
+    // Sem par no schema: não some, entra no total.
+    { apiName: 'ACH_EXTRA', achieved: true, unlockTime: 444 },
+    { apiName: 'ACH_FINAL_SECRETO', achieved: false, unlockTime: null },
+  ];
+  const merged = H.mergeSchemaWithLocal(schema, local);
+  assert.equal(merged.schemaFound, true);
+  assert.equal(merged.total, 6); // 5 defs + 1 sem par
+  assert.equal(merged.unlocked, 4);
+  assert.deepEqual(merged.summary, { unlocked: 4, total: 6, totalKnown: true });
+  const byName = Object.fromEntries(merged.list.map(a => [a.name, a]));
+  assert.equal(byName['Primeiro Sangue'].achieved, true);
+  assert.equal(byName['Caçador de Chefes'].unlockTime, 222);
+  assert.equal(byName['Varredor Lunar'].achieved, true);
+  assert.equal(byName['Final Secreto'].achieved, false);
+  assert.equal(byName['Sem Dano'].achieved, false);
+  assert.match(byName['Sem Dano'].iconGray, /eee555_gray\.jpg$/);
+  // Formato do schemaCache atual do main (displayName/icongray) também casa.
+  const cached = H.mergeSchemaWithLocal(
+    schema.map(d => ({ displayName: d.name, description: d.description,
+      icon: d.icon, icongray: d.iconGray, englishName: d.englishName })), local);
+  assert.equal(cached.total, 6);
+  assert.equal(cached.unlocked, 4);
+});
+test('sem schema: total null, nunca igual às desbloqueadas (13/13)', () => {
+  const local13 = Array.from({ length: 13 }, (_, i) => ({
+    apiName: `ACH_${i}`, achieved: true, unlockTime: 1000 + i }));
+  const merged = H.mergeSchemaWithLocal([], local13);
+  assert.equal(merged.unlocked, 13);
+  assert.equal(merged.total, null);
+  assert.equal(merged.totalKnown, false);
+  assert.equal(merged.schemaFound, false);
+  assert.equal(merged.list.length, 13);
+  // summarize idem: só desbloqueadas (apiName puro) não é total.
+  assert.deepEqual(H.summarizeAchievements(local13),
+    { unlocked: 13, total: null, totalKnown: false });
+  // Com bloqueadas enumeradas ou defs (nome+ícone), o total é da lista.
+  assert.deepEqual(H.summarizeAchievements(
+    [...local13, { apiName: 'ACH_LOCKED', achieved: false }]),
+    { unlocked: 13, total: 14, totalKnown: true });
+  assert.deepEqual(H.summarizeAchievements([
+    { apiName: 'A', name: 'A', icon: 'https://x/a.jpg', achieved: true }]),
+    { unlocked: 1, total: 1, totalKnown: true });
+  assert.deepEqual(H.summarizeAchievements([]),
+    { unlocked: 0, total: 0, totalKnown: false });
+});
+test('fetch injetável: tenta stats/ depois app/, cruza e dá total real', async () => {
+  const seen = [];
+  const fetchFn = async url => {
+    seen.push(url);
+    if (url.includes('/stats/') && url.includes('portuguese')) {
+      return { ok: false, status: 503, text: 'indisponível' };
+    }
+    if (url.includes('/app/') && url.includes('portuguese')) {
+      return { ok: true, status: 200, text: fx('steam-achievements-schema.html') };
+    }
+    return ''; // inglês indisponível: schema PT já basta
+  };
+  const local = [{ apiName: 'ACH_FIRST_BLOOD', name: 'Primeiro Sangue',
+    achieved: true, unlockTime: 111 }];
+  const res = await H.fetchLocalAchievementsWithSchema('1234560', local, fetchFn);
+  assert.ok(seen[0].startsWith('https://steamcommunity.com/stats/1234560/achievements/'));
+  assert.ok(seen.some(u => u.startsWith('https://steamcommunity.com/app/1234560/achievements')));
+  assert.equal(res.schemaFound, true);
+  assert.equal(res.total, 5);
+  assert.equal(res.unlocked, 1);
+  assert.equal(res.list.filter(a => !a.achieved).length, 4);
+});
+test('fetch injetável: Response-like, inglês p/ casar apiName, falha total', async () => {
+  const enPage = fx('steam-achievements-schema.html')
+    .replace('Caçador de Chefes', 'Boss Slayer');
+  const fetchFn = async url => ({
+    ok: true, status: 200,
+    text: async () => (url.includes('english')
+      ? enPage : fx('steam-achievements-schema.html')),
+  });
+  const schema = await H.fetchSteamAchievementSchema('1234560', fetchFn);
+  assert.equal(schema.total, 5);
+  assert.equal(schema.list[1].name, 'Caçador de Chefes'); // exibição PT
+  assert.equal(schema.list[1].englishName, 'Boss Slayer'); // casamento EN
+  const merged = H.mergeSchemaWithLocal(schema.list,
+    [{ apiName: 'ACH_BOSS_SLAYER', achieved: true, unlockTime: 5 }]);
+  assert.equal(merged.unlocked, 1);
+  assert.equal(merged.total, 5);
+  // Rede fora / sem appid: total null, sem lançar.
+  const fail = await H.fetchLocalAchievementsWithSchema('1234560',
+    [{ apiName: 'ACH_A', achieved: true }],
+    async () => { throw new Error('offline'); });
+  assert.equal(fail.total, null);
+  assert.equal(fail.unlocked, 1);
+  assert.match(fail.reason, /desbloqueadas locais/);
+  const noId = await H.fetchLocalAchievementsWithSchema('', [], fetchFn);
+  assert.equal(noId.total, null);
+  assert.deepEqual(H.steamAchievementSchemaUrls('abc'), []);
 });
