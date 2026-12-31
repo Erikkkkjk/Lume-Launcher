@@ -1,6 +1,6 @@
 {
   "name": "lume-game-launcher",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "description": "Launcher global de jogos para Windows (Steam, Epic e manual) estilo PS5",
   "main": "src/main.js",
   "author": "Lume",
@@ -11,7 +11,7 @@
     "build:app": "node scripts/build-app.js",
     "package:win": "node scripts/build-app.js && electron-packager build-app \"Lume Launcher\" --platform=win32 --arch=x64 --out=dist --overwrite --asar --icon=build-icon.ico --extra-resource=vendor/presentmon",
     "package:win:src": "electron-packager . \"Lume Launcher\" --platform=win32 --arch=x64 --out=dist --overwrite --asar --icon=build-icon.ico --extra-resource=vendor/presentmon --ignore=\"^/dist($|/)\" --ignore=\"^/build-app($|/)\" --ignore=\"^/test($|/)\" --ignore=\"^/node_modules($|/)\" --ignore=\"^/vendor($|/)\" --ignore=\"^/scripts($|/)\" --ignore=\"^/updates($|/)\" --ignore=\"^/update\\.json$\" --ignore=\"^/release\\.yml$\" --ignore=\"^/\\.github($|/)\" --ignore=\"^/build($|/)\" --ignore=\"^/\\.gitignore$\" --ignore=\"^/package-lock\\.json$\" --ignore=\"\\.zip$\" --ignore=\"^/build-icon\\.(ico|png)$\" --ignore=\"^/README\\.md$\"",
-    "dist:win": "npm run package:win && node scripts/prepare-icon.js && node scripts/build-installer.js"
+    "dist:win": "node scripts/prepare-icon.js && npm run package:win && node scripts/build-installer.js"
   },
   "devDependencies": {
     "@electron/packager": "^18.3.6",
