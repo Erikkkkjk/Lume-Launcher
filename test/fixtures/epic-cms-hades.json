@@ -1,0 +1,8 @@
+{"productName":"Hades","namespace":"min","_slug":"hades","pages":[
+ {"_title":"Home","data":{"about":{"description":"roguelike"},
+  "keyImages":[
+   {"url":"https://cdn2.unrealengine.com/hades-portrait-promo-01-1280x1420-983740828.png"},
+   {"url":"https://cdn2.unrealengine.com/hades-primarypromo-01-2580x1450-983741370.png"},
+   {"url":"https://cdn2.unrealengine.com/hades-logo-launch-messaging-2000x647-983740753.png"},
+   {"url":"https://cdn2.unrealengine.com/hadesesrb-200x103-7cd137b1f0d8.png"},
+   {"url":"https://cdn2.unrealengine.com/egs-hades-supergiantgames-g2-00-1920x1080-027048640.jpg"}]}}]}
