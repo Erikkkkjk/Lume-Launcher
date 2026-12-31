@@ -22,6 +22,7 @@
 // applyArtToGame coloca a manual na frente e nunca a sobrescreve.
 const G = require('./games');
 const S = require('./scan');
+const { decodeHtmlEntities } = require('./text');
 
 const ART_KINDS = ['cover', 'icon', 'hero', 'logo', 'header'];
 // Falha de busca expira curto (6h): jogo novo na loja aparece logo, sem
@@ -531,11 +532,6 @@ function parseDdgImages(json, name, kind = 'cover') {
 // Bing: HTML com <a class="iusc" m="{&quot;murl&quot;:&quot;…&quot;,
 // &quot;t&quot;:&quot;título&quot;,&quot;purl&quot;:&quot;…&quot;}">.
 // Sem dimensão no m — extractUrlDims/score cuidam do resto.
-function decodeHtmlEntities(s) {
-  return String(s || '')
-    .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-}
 function bingImagesUrl(query) {
   return `https://www.bing.com/images/search?q=${encodeURIComponent(query)}&form=HDRSC2&first=1`;
 }
@@ -815,7 +811,7 @@ function applyArtToGame(game, fields, opts = {}) {
 }
 
 module.exports = {
-  ART_KINDS, ART_MISS_TTL_MS, ART_HIT_TTL_MS, NAME_MATCH_MIN,
+  ART_KINDS, ART_MISS_TTL_MS, NAME_MATCH_MIN,
   cleanArtSearchName, artCacheKey, artSearchVariants, slugifyName, nameMatchScore,
   normalizeArtUrl, extractUrlDims, validateArtCandidate, scoreArtCandidate,
   pickArtUrls, emptyArt, mergeArtCandidates, artCompleteness, artFields,
