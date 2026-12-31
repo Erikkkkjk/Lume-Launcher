@@ -466,3 +466,278 @@ test('scanDriveRoots v0.4.6: config do Hydra + 4 níveis, utilitário fora', () 
   assert.ok(out.some(g => g.name === 'Jogo Do Perfil'));
   assert.ok(out.some(g => g.name === 'Jogo Indie Pequeno'));
 });
+
+// ---------- v0.4.7: ferramenta fora, corroboração, biblioteca Hydra ----------
+test('isNotGameName: ferramenta cai (hífen/underscore/CamelCase), jogo fica', () => {
+  for (const tool of ['audio-studio-mcp', 'audio-studio-mcp.exe',
+    'audio_studio_mcp', 'AudioStudioMcp', 'audio studio', 'video studio',
+    'code studio', 'dev studio', 'music studio', 'photo studio',
+    'streaming studio', 'recording studio', 'mixing studio',
+    'mastering studio', 'FL Studio', 'Ableton Live', 'Voicemeeter Banana',
+    'dev tools', 'Developer Tools', 'minha-cli', 'cli', 'mcp',
+    'Dedicated Server', 'Game Server', 'server', 'bot', 'code editor',
+    'text editor', 'audio editor', 'video editor', 'photo editor',
+    'image editor', 'yt-dlp', 'ImageMagick', 'PowerShell']) {
+    assert.equal(S.isNotGameName(tool), true, tool);
+  }
+  for (const game of ['Moon Sweepers', 'MoonSweepers', 'Cult of the Lamb',
+    'House Flipper', 'Wallpaper Engine', 'SteamWorld Dig',
+    'Steam World Dig', 'Driver: San Francisco', "Assassin's Creed Unity",
+    'Game Dev Tycoon', 'Botanicula', 'Observer', 'Serverless',
+    'Hades', 'Celeste']) {
+    assert.equal(S.isNotGameName(game), false, game);
+  }
+  assert.equal(S.isBadFolder('audio-studio-mcp'), true);
+  assert.equal(S.isBadFolder('SteamWorld Dig'), false);
+});
+test('relaxado exige corroboração: exe solto fora, indie/Unity/Unreal dentro', () => {
+  const f = (name, size, rel) => ({ name, size, rel: rel || name });
+  // Ferramenta com porte de jogo continua fora, relaxado ou 1º nível.
+  for (const opts of [{ relaxed: true, hydraFolder: true }, {}]) {
+    const tool = S.scoreGameFolder({ folderName: 'audio-studio-mcp',
+      files: [f('audio-studio-mcp.exe', 50000000), f('dados.pak', 90000000)],
+      dirs: [], parentName: 'Hydra', ...opts });
+    assert.equal(tool.isGame, false, JSON.stringify(opts));
+  }
+  // Exe solto pequeno sem dados: fora nem na pasta do Hydra.
+  assert.equal(S.scoreGameFolder({ folderName: 'Jogo Solto',
+    files: [f('solto.exe', 100000)], dirs: [], parentName: 'Hydra',
+    relaxed: true, hydraFolder: true }).isGame, false);
+  // Exe casando com o nome mas miúdo e sozinho: fora.
+  assert.equal(S.scoreGameFolder({ folderName: 'Jogo Solto',
+    files: [f('JogoSolto.exe', 300000)], dirs: [], parentName: 'Hydra',
+    relaxed: true, hydraFolder: true }).isGame, false);
+  // Indie pequeno start.exe + dados.dat: dentro.
+  assert.equal(S.scoreGameFolder({ folderName: 'Jogo Indie Pequeno',
+    files: [f('start.exe', 200000), f('dados.dat', 4000000)], dirs: [],
+    parentName: 'Hydra', relaxed: true, hydraFolder: true }).isGame, true);
+  // MoonSweepers (Unity): dentro, nome limpo.
+  const moon = S.scoreGameFolder({ folderName: 'MoonSweepers',
+    files: [f('MoonSweepers.exe', 300000),
+      f('resources.assets', 60000000, 'MoonSweepers_Data\\resources.assets')],
+    dirs: ['MoonSweepers_Data'], parentName: 'Hydra',
+    relaxed: true, hydraFolder: true });
+  assert.equal(moon.isGame, true);
+  assert.equal(moon.name, 'Moon Sweepers');
+  // Unreal em Binaries\Win64: dentro pelo nome + porte.
+  assert.equal(S.scoreGameFolder({ folderName: 'Jogo Unreal',
+    files: [f('JogoUnreal-Win64-Shipping.exe', 90000000,
+      'Binaries\\Win64\\JogoUnreal-Win64-Shipping.exe')],
+    dirs: ['Binaries', 'Binaries\\Win64'], parentName: 'Hydra',
+    relaxed: true, hydraFolder: true }).isGame, true);
+  // Exe casando + muitos arquivos pequenos: dentro.
+  const many = [f('JogoMuitos.exe', 300000),
+    ...Array.from({ length: 9 }, (_, i) => f(`arquivo${i}.txt`, 1000))];
+  assert.equal(S.scoreGameFolder({ folderName: 'Jogo Muitos', files: many,
+    dirs: [], parentName: 'Hydra', relaxed: true }).isGame, true);
+});
+test('pasta genérica usa nome do pai; repack limpa; collect 4 níveis', () => {
+  const f = (name, size, rel) => ({ name, size, rel: rel || name });
+  for (const generic of ['bin', 'Win64', 'Binaries', 'v1.2', 'versão 2',
+    'game', 'build', 'release', 'windows', 'x64']) {
+    const scored = S.scoreGameFolder({ folderName: generic,
+      files: [f('JogoLegal.exe', 30000000), f('dados.pak', 90000000)],
+      dirs: [], parentName: 'Jogo Legal', relaxed: true });
+    assert.equal(scored.name, 'Jogo Legal', generic);
+    assert.equal(scored.isGame, true, generic);
+  }
+  // Sem pai utilizável, pasta genérica não vira jogo.
+  assert.equal(S.scoreGameFolder({ folderName: 'bin',
+    files: [f('qualquer.exe', 30000000), f('dados.pak', 90000000)],
+    dirs: [], parentName: 'Games', relaxed: true }).isGame, false);
+  assert.equal(S.cleanGameFolderName('Moon.Sweepers-FitGirl'), 'Moon Sweepers');
+  assert.equal(S.cleanGameFolderName('Jogo [CODEX]'), 'Jogo');
+  const fake = fakeFsFromTree({ 'D:\\': { 'Jogo Fundo': { game: { bin: {
+    x64: { 'JogoFundo.exe': 30000000, 'dados.pak': 100000000 } } } } } });
+  const { files } = S.collectFolderFiles(fake, 'D:\\Jogo Fundo');
+  assert.ok(files.some(x => x.rel === 'game\\bin\\x64\\JogoFundo.exe'),
+    files.map(x => x.rel).join(', '));
+  const found = S.scanDriveRoots({ env: {}, drives: ['D'], fsImpl: fake,
+    includeHydraLibrary: false, includeHydraFolders: false });
+  assert.deepEqual(found.map(g => g.name), ['Jogo Fundo']);
+});
+test('extractHydraLibraryGames: registros, sem token, ferramenta fora', () => {
+  const records = S.extractHydraLibraryGames(fx('hydra-library-leveldb.log.txt'));
+  assert.deepEqual(records.map(r => r.title),
+    ['Moon Sweepers', 'Jogo Biblioteca', 'Jogo Sumido']);
+  assert.ok(!JSON.stringify(records).includes('NAO_VAZAR'));
+  assert.ok(!JSON.stringify(records).includes('audio-studio-mcp'));
+  const moon = records[0];
+  assert.equal(moon.objectId, '1234560');
+  assert.equal(moon.shop, 'steam');
+  assert.equal(moon.executablePath, 'C:\\Hydra\\MoonSweepers\\MoonSweepers.exe');
+  assert.equal(moon.installPath, 'C:\\Hydra\\MoonSweepers');
+  // downloadPath vira installPath; name/object_id/store são aliases.
+  assert.equal(records[1].installPath, 'D:\\JogosBaixados\\JogoBiblioteca');
+  assert.equal(records[1].objectId, '999001');
+  assert.equal(records[2].shop, 'epic');
+  assert.equal(records[2].objectId, 'abc123');
+  // JSON aninhado, dedupe por exe e exe relativo fora.
+  const nested = S.extractHydraLibraryGames(JSON.stringify({ games: [
+    { title: 'Hades', objectId: '1145360', shop: 'steam',
+      executablePath: 'D:\\Games\\Hades\\Hades.exe' },
+    { title: 'Hades de novo', executablePath: 'd:\\games\\hades\\hades.exe',
+      installPath: 'D:\\Games\\Hades' },
+    { title: 'Relativo', executablePath: 'pasta\\jogo.exe' },
+    { title: 'Sem exe', shop: 'steam' },
+  ] }));
+  assert.equal(nested.length, 1);
+  assert.equal(nested[0].title, 'Hades');
+  assert.equal(nested[0].installPath, 'D:\\Games\\Hades');
+  assert.deepEqual(S.extractHydraLibraryGames('lixo sem registro'), []);
+});
+function hydraLibraryFake() {
+  const fake = fakeFsFromTree({
+    'C:\\': {
+      Users: { Erik: { AppData: { Roaming: { hydralauncher: {
+        'hydra-db': { '000123.log': 2000 } } } } } },
+      Hydra: {
+        MoonSweepers: { 'MoonSweepers.exe': 45000000,
+          MoonSweepers_Data: { 'resources.assets': 60000000 } },
+        'audio-studio-mcp': { 'audio-studio-mcp.exe': 50000000,
+          'dados.pak': 90000000 },
+        'Jogo Solto': { 'solto.exe': 100000 },
+      },
+      'audio-studio-mcp': { 'audio-studio-mcp.exe': 50000000,
+        'dados.pak': 90000000 },
+    },
+    'D:\\': {
+      JogosBaixados: { JogoBiblioteca: { 'JogoBiblioteca.exe': 30000000 } },
+      MeusBaixados: {
+        'Jogo Usuario': { 'start.exe': 200000, 'dados.dat': 4000000 },
+        'audio-studio-mcp': { 'audio-studio-mcp.exe': 50000000,
+          'dados.pak': 90000000 },
+        'Solto Usuario': { 'solto.exe': 100000 },
+      },
+    },
+  });
+  fake.readFileSync = p => {
+    if (/hydralauncher\\hydra-db\\000123\.log$/i.test(p)) {
+      return fx('hydra-library-leveldb.log.txt');
+    }
+    throw new Error('ENOENT');
+  };
+  return fake;
+}
+const HYDRA_ENV = { APPDATA: 'C:\\Users\\Erik\\AppData\\Roaming',
+  USERPROFILE: 'C:\\Users\\Erik' };
+test('scanHydraLibrary: exe existente entra, sumido/ferramenta fora, sem token', () => {
+  const fake = hydraLibraryFake();
+  const found = S.scanHydraLibrary(HYDRA_ENV, fake);
+  assert.deepEqual(found.map(g => g.name), ['Moon Sweepers', 'Jogo Biblioteca']);
+  assert.ok(!JSON.stringify(found).includes('NAO_VAZAR'));
+  const moon = found[0];
+  assert.equal(moon.id, 'scan:c:\\hydra\\moonsweepers\\moonsweepers.exe');
+  assert.equal(moon.source, 'scan');
+  assert.equal(moon.appid, '1234560');
+  assert.equal(moon.installed, true);
+  assert.equal(moon.installLocation, 'C:\\Hydra\\MoonSweepers');
+  assert.equal(moon.executable, 'C:\\Hydra\\MoonSweepers\\MoonSweepers.exe');
+  assert.ok(moon.signals.includes('hydra-library'));
+  assert.equal(moon.confidence, 'high');
+  assert.equal(moon.cover, '');
+  // Remoção lembrada vale.
+  const again = S.scanHydraLibrary(HYDRA_ENV, fake,
+    { removed: [S.removedKey(moon)] });
+  assert.deepEqual(again.map(g => g.name), ['Jogo Biblioteca']);
+  // Sem existsSync no fs, registro entra mesmo sem conferir o exe;
+  // loja não-Steam não vira appid.
+  const noExists = hydraLibraryFake();
+  noExists.existsSync = undefined;
+  const all = S.scanHydraLibrary(HYDRA_ENV, noExists);
+  const sumido = all.find(g => g.name === 'Jogo Sumido');
+  assert.ok(sumido, all.map(g => g.name).join(', '));
+  assert.equal(sumido.appid, '');
+});
+test('scanDriveRoots v0.4.7: biblioteca 1º, pasta do usuário, ferramenta fora', () => {
+  const fake = hydraLibraryFake();
+  const found = S.scanDriveRoots({ env: HYDRA_ENV, drives: ['C', 'D'],
+    fsImpl: fake, extraFolders: ['D:\\MeusBaixados'] });
+  const names = found.map(g => g.name);
+  assert.ok(names.includes('Moon Sweepers'), names.join(', '));
+  assert.ok(names.includes('Jogo Biblioteca'), names.join(', '));
+  assert.ok(names.includes('Jogo Usuario'), names.join(', '));
+  for (const bad of ['audio-studio-mcp', 'Jogo Solto', 'Solto Usuario',
+    'Jogo Sumido']) {
+    assert.ok(!names.includes(bad), `${bad} não devia entrar: ${names.join(', ')}`);
+  }
+  // Moon uma vez só, pela biblioteca (dedupe por exe com o resto).
+  const moons = found.filter(g => g.name === 'Moon Sweepers');
+  assert.equal(moons.length, 1);
+  assert.ok(moons[0].signals.includes('hydra-library'));
+  const usuario = found.find(g => g.name === 'Jogo Usuario');
+  assert.ok(usuario.signals.includes('pasta-do-usuario'));
+  assert.ok(!usuario.signals.includes('hydra-downloads'));
+  // Rescan aceita biblioteca e pasta do usuário fora de pasta conhecida.
+  const out = S.replaceScanGames([], found,
+    { roots: S.knownGameFolderRoots(HYDRA_ENV), env: HYDRA_ENV });
+  for (const ok of ['Moon Sweepers', 'Jogo Biblioteca', 'Jogo Usuario']) {
+    assert.ok(out.some(g => g.name === ok), ok);
+  }
+  // Pasta do usuário pode ser o próprio jogo; lista vazia, nada.
+  const single = S.scanUserFolders({ env: HYDRA_ENV, fsImpl: fake,
+    folders: ['D:\\MeusBaixados\\Jogo Usuario'] });
+  assert.deepEqual(single.map(g => g.name), ['Jogo Usuario']);
+  assert.ok(single[0].signals.includes('pasta-do-usuario'));
+  assert.deepEqual(S.scanUserFolders({ env: HYDRA_ENV, fsImpl: fake }), []);
+});
+test('rescan v0.4.7: remove audio-studio-mcp, renomeia MoonSweepers', () => {
+  const roots = S.knownGameFolderRoots(HYDRA_ENV);
+  const audio = { id: 'scan:c:\\hydra\\audio-studio-mcp\\audio-studio-mcp.exe',
+    source: 'scan', name: 'audio-studio-mcp',
+    installLocation: 'C:\\Hydra\\audio-studio-mcp',
+    executable: 'C:\\Hydra\\audio-studio-mcp\\audio-studio-mcp.exe',
+    signals: ['hydra-downloads'], confidence: 'high' };
+  const previous = [audio,
+    { id: 'scan:c:\\hydra\\moonsweepers\\moonsweepers.exe', source: 'scan',
+      name: 'MoonSweepers', installLocation: 'C:\\Hydra\\MoonSweepers',
+      executable: 'C:\\Hydra\\MoonSweepers\\MoonSweepers.exe',
+      appid: '1234560', cover: 'https://cdn/moon.jpg' }];
+  const next = [audio,
+    { id: 'scan:c:\\hydra\\moonsweepers\\moonsweepers.exe', source: 'scan',
+      name: 'MoonSweepers', installLocation: 'C:\\Hydra\\MoonSweepers',
+      executable: 'C:\\Hydra\\MoonSweepers\\MoonSweepers.exe',
+      signals: ['hydra-library'], confidence: 'high' },
+    { id: 'scan:u', source: 'scan', name: 'Jogo Usuario',
+      installLocation: 'C:\\Users\\Erik\\Downloads\\MeusJogos\\Jogo Usuario',
+      executable: 'C:\\Users\\Erik\\Downloads\\MeusJogos\\Jogo Usuario\\start.exe',
+      signals: ['pasta-do-usuario'], confidence: 'high' },
+    { id: 'scan:l', source: 'scan', name: 'Jogo Biblioteca',
+      installLocation: 'D:\\Qualquer\\JogoBiblioteca',
+      executable: 'D:\\Qualquer\\JogoBiblioteca\\JogoBiblioteca.exe',
+      signals: ['hydra-library'], confidence: 'high' },
+    // Registro com installLocation em AppData mas exe fora: entra.
+    { id: 'scan:r', source: 'scan', name: 'Jogo Registro',
+      installLocation: 'C:\\Users\\Erik\\AppData\\Roaming\\hydralauncher\\registro',
+      executable: 'D:\\Jogos\\JogoRegistro\\JogoRegistro.exe',
+      signals: ['hydra-library'], confidence: 'high' },
+    // Exe dentro de AppData: fora mesmo com sinal da biblioteca.
+    { id: 'scan:a', source: 'scan', name: 'Jogo AppData',
+      installLocation: 'D:\\Jogos\\JogoAppData',
+      executable: 'C:\\Users\\Erik\\AppData\\Local\\JogoAppData\\JogoAppData.exe',
+      signals: ['hydra-library'], confidence: 'high' },
+    // Nome inocente com exe de ferramenta: fora.
+    { id: 'scan:t', source: 'scan', name: 'Jogo Legal',
+      installLocation: 'C:\\Games\\Jogo Legal',
+      executable: 'C:\\Games\\Jogo Legal\\audio-studio-mcp.exe' },
+  ];
+  const out = S.replaceScanGames(previous, next, { roots, env: HYDRA_ENV });
+  assert.deepEqual(out.map(g => g.name),
+    ['Moon Sweepers', 'Jogo Usuario', 'Jogo Biblioteca', 'Jogo Registro']);
+  // Arte/appid herdados do mesmo jogo; nome grudado renomeado.
+  assert.equal(out[0].appid, '1234560');
+  assert.equal(out[0].cover, 'https://cdn/moon.jpg');
+  // Só em previous (rescan vazio): some também.
+  assert.deepEqual(S.replaceScanGames(previous, [], { roots, env: HYDRA_ENV }), []);
+  // Nome com espaço não muda; nome de loja não é renomeado aqui.
+  const spaced = S.replaceScanGames([], [{ id: 'scan:s', source: 'scan',
+    name: 'Moon Sweepers', installLocation: 'C:\\Games\\MoonSweepers',
+    executable: 'C:\\Games\\MoonSweepers\\MoonSweepers.exe' }],
+    { roots, env: HYDRA_ENV });
+  assert.equal(spaced[0].name, 'Moon Sweepers');
+  const store = S.replaceScanGames([], [{ id: 'steam:1', source: 'steam',
+    name: 'MoonSweepers', installLocation: 'C:\\Games\\MoonSweepers',
+    executable: 'C:\\Games\\MoonSweepers\\MoonSweepers.exe' }],
+    { roots, env: HYDRA_ENV });
+  assert.equal(store[0].name, 'MoonSweepers');
+});
