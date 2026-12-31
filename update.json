@@ -1,8 +1,8 @@
 {
-  "version": "0.4.7",
-  "notes": "Fora o audio-studio-mcp e outras ferramentas que entravam como jogo; jogos do Hydra achados pelos registros de biblioteca do próprio Hydra, varredura mais funda e botão Adicionar pasta de jogos (Biblioteca e configurações) para a pasta ficar salva e ser varrida sempre; capas do Moon Sweepers e do ZZZ com busca reforçada (Wikipedia/Wikimedia entrou, arte oficial em proporção próxima vale e placeholder não fica mais congelado no cache); contagem discreta de jogos por fonte na Biblioteca.",
+  "version": "0.4.8",
+  "notes": "Interface mais bonita e adaptada a qualquer resolução, sem emojis (só texto); Resumo da última sessão com FPS, tempo e conquistas da sessão; conquistas estilo Steam/Hydra com ícones das feitas e não feitas; varredura de pastas na árvore inteira em busca dos executáveis; Epic sincronizando a biblioteca (paginação completa e token renovado sem apagar a sessão); Steam sincronizando tudo de uma vez, sem duplicar, automática ao abrir e a cada 30 minutos. Ícone novo de estrela diamante mística: rode o instalador uma vez para o ícone do app/atalhos trocar (o resto chega por esta atualização).",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "a54adaca8b04835cb839257f9bc5a9243745cc398324214020894b20be5671b4",
+  "sha256": "29e5a47b8eb93fb668e1cbd359dab4798573aab5f9525210eb5c18078e4a9277",
   "encoding": "gzip",
   "minVersion": "0.4.1"
 }
