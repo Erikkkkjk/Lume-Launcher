@@ -1,0 +1,4 @@
+lixo-binario !auth! {"accessToken":"NAO_VAZAR_TOKEN_DE_TESTE"} mais lixo
+!preferences! {"downloadsPath":"D:\\Biblioteca\\Hydra Games","language":"pt-BR","maxDownloadSpeed":0}
+!userPreferences! downloadPath = 'F:\Repacks\Hydra'
+!games!steam:1145360 {"title":"Hades","executablePath":"C:\\Hydra\\Hades\\Hades.exe"}
