@@ -1,78 +1,17 @@
 // Contas Steam/Epic: parsers puros (sem rede/Electron) p/ testar com fixtures.
-const { parseKeyValues } = require('./keyvalues');
 const { steamCoverUrls, isSteamTool, isUselessSteamName, prettifyAppName,
   parseSteamAppDetails } = require('./games');
+const { decodeHtmlEntities, stripHtmlTags } = require('./text');
 
 // ---------- Steam ----------
-function parseLoginUsers(text) {
-  const root = parseKeyValues(text);
-  const users = root.users || root.Users || {};
-  return Object.entries(users).map(([steamId, u]) => ({
-    steamId: String(steamId),
-    accountName: (u && u.AccountName) || '',
-    personaName: (u && u.PersonaName) || '',
-    mostRecent: Boolean(u && (u.MostRecent === '1' || u.mostrecent === '1')),
-  })).filter(u => /^\d{17}$/.test(u.steamId));
-}
+// Login é só pela página oficial numa partição persistente (main.js);
+// STEAM_RETURN só serve p/ o main reconhecer e barrar esse retorno.
 const STEAM_RETURN = 'http://localhost/lume-steam-auth';
-function steamOpenIdUrl() {
-  const p = new URLSearchParams({
-    'openid.ns': 'http://specs.openid.net/auth/2.0',
-    'openid.mode': 'checkid_setup',
-    'openid.return_to': STEAM_RETURN,
-    'openid.realm': 'http://localhost/',
-    'openid.identity': 'http://specs.openid.net/auth/2.0/identifier_select',
-    'openid.claimed_id': 'http://specs.openid.net/auth/2.0/identifier_select',
-  });
-  return `https://steamcommunity.com/openid/login?${p}`;
-}
-function steamIdFromClaimedId(v) {
-  const m = String(v || '').match(/(\d{17})/);
-  return m ? m[1] : '';
-}
-// Params do retorno OpenID (p/ validar com check_authentication).
-function parseOpenIdReturn(url) {
-  try {
-    const u = new URL(url);
-    if (!url.startsWith(STEAM_RETURN)) return null;
-    const params = {};
-    for (const [k, v] of u.searchParams) params[k] = v;
-    const steamId = steamIdFromClaimedId(params['openid.claimed_id']);
-    return steamId ? { steamId, params } : null;
-  } catch { return null; }
-}
-function steamProvisionalName(appid) {
-  return `Jogo Steam ${String(appid || '').trim()}`;
-}
-function parseOwnedGames(json) {
-  const list = (json && json.response && json.response.games) || [];
-  const seen = new Set(), out = [];
-  for (const g of list) {
-    const appid = String((g && g.appid) ?? '').trim();
-    if (!/^\d+$/.test(appid) || seen.has(appid)) continue;
-    seen.add(appid);
-    const realName = String(g.name || '').trim();
-    const namePending = !realName || isUselessSteamName(realName, appid);
-    const name = namePending ? steamProvisionalName(appid) : realName;
-    if (isSteamTool(appid, name)) continue;
-    const type = String(g.type || '').toLowerCase();
-    out.push({
-      id: `steam:${appid}`, accountKey: `steam:${appid}`,
-      source: 'steam', appid, name, namePending, typePending: !type,
-      type, isDlc: type === 'dlc',
-      parentAppid: String(g.parentAppid || g.fullgameAppid || ''),
-      installed: false, installLocation: '', executable: '',
-      launchUri: `steam://rungameid/${appid}`,
-      accountPlaytimeMinutes: Number(g.playtime_forever || 0),
-      lastPlayedUnix: Number(g.rtime_last_played || 0) || null,
-      sizeBytes: null, ...steamCoverUrls(appid),
-    });
-  }
-  return out;
-}
-function parsePlayerSummary(json) {
-  const p = json && json.response && json.response.players && json.response.players[0];
-  return p ? { steamId: String(p.steamid || ''), personaName: String(p.personaname || '') } : null;
+// Provisório honesto: nunca número/appid na tela (era "Jogo Steam
+// 1145360" para sempre, porque o provisório salvo era reaproveitado
+// como nome real e o appdetails nunca mais era buscado).
+function steamProvisionalName() {
+  return 'Buscando nome…';
 }
 
 // ---------- Steam sem chave: sessão logada (dynamicstore / comunidade) ----------
@@ -154,12 +93,12 @@ function parseSteamGamesPage(html) {
 }
 // Monta jogos da conta Steam a partir de appids (dynamicstore) + metadados
 // conhecidos (página de jogos / appdetails / cache). Mesmo formato de
-// parseOwnedGames, + achievementsUnlocked/Total (null se desconhecido) e
+// + achievementsUnlocked/Total (null se desconhecido) e
 // accountPlaytimeMinutes null quando o tempo é desconhecido (≠ 0 jogado).
 //
 // v0.4.8 (feedback: "cada sync adiciona mais jogos"): appid sem nome NÃO
 // some mais — entra já no primeiro sync com nome provisório honesto
-// (`Jogo Steam <appid>`, namePending=true) e o nome real só troca o
+// ('Buscando nome…', namePending=true) e o nome real só troca o
 // rótulo do MESMO id quando o appdetails chega. Antes, o teto de 80
 // appdetails/sync + omissão dos sem-nome fazia a biblioteca crescer a
 // cada sync manual, com cara de duplicação. Para omitir os provisórios
@@ -198,6 +137,7 @@ function steamAccountGames(appids, metaByAppid = {}, opts = {}) {
       lastPlayedUnix: numOrNull(meta.lastPlayedUnix ?? meta.rtime_last_played) || null,
       achievementsUnlocked: numOrNull(meta.achievementsUnlocked),
       achievementsTotal: numOrNull(meta.achievementsTotal),
+      description: String(meta.description || ''),
       sizeBytes: null,
       ...steamCoverUrls(appid, { tinyImage: meta.tinyImage, headerImage: meta.headerImage || meta.header,
         capsuleImage: meta.capsuleImage, capsuleImageV5: meta.capsuleImageV5, iconUrl: meta.iconUrl }),
@@ -215,14 +155,14 @@ function steamAccountGames(appids, metaByAppid = {}, opts = {}) {
 // fatiava os 80 primeiros (incluindo os em failedAt) e os appids do
 // fim da lista nunca eram alcançados.
 // metaByAppid: { [appid]: { name, type, failedAt, notFound, playtimeMinutes } }
-// opts: { now, batchSize=25, concurrency=6, failureTtlMs=7d,
-//         notFoundRetryMs=30d, maxBatches=Infinity }
+// opts: { now, batchSize=25, concurrency=6, failureTtlMs=6h,
+//         notFoundRetryMs=7d, maxBatches=Infinity }
 function planSteamMetadata(appids, metaByAppid = {}, opts = {}) {
   const now = Number(opts.now ?? Date.now());
   const batchSize = Math.max(1, Number(opts.batchSize || 25));
   const concurrency = Math.max(1, Math.min(12, Number(opts.concurrency || 6)));
-  const failureTtlMs = Number(opts.failureTtlMs ?? 7 * 24 * 3600 * 1000);
-  const notFoundRetryMs = Number(opts.notFoundRetryMs ?? 30 * 24 * 3600 * 1000);
+  const failureTtlMs = Number(opts.failureTtlMs ?? 6 * 3600 * 1000);
+  const notFoundRetryMs = Number(opts.notFoundRetryMs ?? 7 * 24 * 3600 * 1000);
   const metaOf = id => (metaByAppid instanceof Map ? metaByAppid.get(id) : metaByAppid[id]) || {};
   const seen = new Set(), pending = [], deferred = [];
   let total = 0, complete = 0;
@@ -282,7 +222,8 @@ function steamMetaFromAppDetails(appid, json, now = Date.now()) {
       header: details.headerImage || '', headerImage: details.headerImage || '',
       capsuleImage: details.capsuleImage || '',
       capsuleImageV5: details.capsuleImageV5 || '',
-      iconUrl: details.iconUrl || '', at: now, failedAt: 0, notFound: false };
+      iconUrl: details.iconUrl || '', description: details.description || '',
+      at: now, failedAt: 0, notFound: false };
   }
   const node = json && typeof json === 'object' ? (json[id] || json[Number(id)]) : null;
   if (node && node.success === false) {
@@ -290,25 +231,13 @@ function steamMetaFromAppDetails(appid, json, now = Date.now()) {
   }
   return { appid: id, name: '', type: '', failedAt: now, notFound: false };
 }
-function decodeHtml(s) {
-  return String(s || '')
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
-    .replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'")
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
-}
-const stripTags = s => decodeHtml(String(s || '')
-  .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]*>/g, ' '))
-  .replace(/\s+/g, ' ').trim();
 // Data de desbloqueio da página de conquistas: "Unlocked 12 Jan, 2024 @
 // 3:45pm", "Unlocked Jan 12, 2024 @ 3:45pm" ou pt "Desbloqueado em 12 de
 // jan. de 2024 às 15:45". Devolve segundos Unix ou null.
 const PT_MONTHS = { jan: 'Jan', fev: 'Feb', mar: 'Mar', abr: 'Apr', mai: 'May',
   jun: 'Jun', jul: 'Jul', ago: 'Aug', set: 'Sep', out: 'Oct', nov: 'Nov', dez: 'Dec' };
 function parseUnlockDate(text) {
-  let s = stripTags(text)
+  let s = stripHtmlTags(text)
     .replace(/^(unlocked|desbloquead[oa](\s+em)?)\s*:?\s*/i, '')
     .replace(/\s*@\s*/g, ' ').replace(/\s+às\s+/i, ' ')
     .replace(/(\d)(am|pm)\b/gi, '$1 $2');
@@ -342,12 +271,12 @@ function parseSteamAchievementsPage(html) {
   for (let i = 0; i < starts.length; i++) {
     const chunk = text.slice(starts[i].index,
       i + 1 < starts.length ? starts[i + 1].index : undefined);
-    const name = stripTags((chunk.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i) || [])[1])
-      || stripTags((chunk.match(/achieveTxt[^>]*>[\s\S]*?<[^>]+>([\s\S]*?)<\//i) || [])[1]);
+    const name = stripHtmlTags((chunk.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i) || [])[1])
+      || stripHtmlTags((chunk.match(/achieveTxt[^>]*>[\s\S]*?<[^>]+>([\s\S]*?)<\//i) || [])[1]);
     if (!name) continue;
-    const description = stripTags((chunk.match(/<h5[^>]*>([\s\S]*?)<\/h5>/i) || [])[1]);
+    const description = stripHtmlTags((chunk.match(/<h5[^>]*>([\s\S]*?)<\/h5>/i) || [])[1]);
     const img = chunk.match(/<img[^>]*\bsrc\s*=\s*["']([^"']+)["']/i);
-    const src = img ? decodeHtml(img[1]) : '';
+    const src = img ? decodeHtmlEntities(img[1]) : '';
     const unlockText = (chunk.match(/achieveUnlockTime[^>]*>([\s\S]*?)<\/div>/i) || [])[1] || '';
     const unlockTime = unlockText ? parseUnlockDate(unlockText) : null;
     const achieved = Boolean(unlockText.trim())
@@ -379,7 +308,7 @@ function parseSteamAchievementsPage(html) {
 // Resumo "X of Y achievements earned" / "X de Y conquistas" do topo da
 // página (alimenta o card mesmo sem lista detalhada).
 function parseSteamAchievementsSummary(html) {
-  const text = stripTags(html);
+  const text = stripHtmlTags(html);
   const m = text.match(/(\d+)\s+of\s+(\d+)\s+achievements?\s+earned/i)
     || text.match(/(\d+)\s+de\s+(\d+)\s+conquistas/i)
     || text.match(/(?:achievements?|conquistas)\s*(?:progress|progresso)?\s*[:\-]?\s*(\d+)\s*\/\s*(\d+)/i);
@@ -388,8 +317,8 @@ function parseSteamAchievementsSummary(html) {
   return total > 0 && unlocked <= total ? { unlocked, total } : null;
 }
 const STEAM_ACH_ERRORS = {
-  'login-required': 'A Steam Community pediu login de novo (a sessão da loja e a da Community são separadas). Clique em Conectar Steam e entre na página oficial — nunca pedimos sua senha no app.',
-  'private-profile': 'Seu perfil da Steam está privado, então as conquistas não aparecem sem login na Community. Conecte a Steam de novo ou deixe o perfil público.',
+  'login-required': 'A Steam Community pediu login de novo (sessão separada da loja). Clique em Conectar Steam e entre na página oficial.',
+  'private-profile': 'Seu perfil da Steam está privado: conecte a Steam de novo ou deixe o perfil público p/ ver conquistas.',
   'no-achievements': 'Este jogo não tem conquistas na Steam.',
   'not-found': 'A Steam não achou a página de conquistas deste jogo (ele pode não ter conquistas).',
   'parse-failed': 'A página de conquistas da Steam veio num formato que não consegui ler. Atualize a biblioteca e tente de novo.',
@@ -468,7 +397,7 @@ function parseSteamProfileXml(xml) {
   const text = String(xml || '');
   const pick = tag => {
     const mm = text.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i'));
-    return mm ? stripTags(mm[1]) : '';
+    return mm ? stripHtmlTags(mm[1]) : '';
   };
   const steamId = pick('steamID64');
   if (!/^\d{17}$/.test(steamId)) return null;
@@ -711,6 +640,12 @@ function createEpicEntitlementsPager(opts = {}) {
     get done() { return done; },
   };
 }
+// Paginação parcial (servidor repetiu página, teto de páginas ou
+// página ilegível) NUNCA substitui a biblioteca completa salva.
+function epicPaginationIncomplete(stats) {
+  return Boolean(stats && (stats.stalled || stats.truncated
+    || stats.malformedPages > 0));
+}
 function pickImage(images, types) {
   for (const t of types) {
     const img = (images || []).find(i => i && i.type === t && i.url);
@@ -810,7 +745,7 @@ function epicAccountGames(entitlements, catalog = {}) {
     const catalogName = String((meta && meta.name) || '').trim();
     const fallbackName = prettifyAppName(e.entitlementName || appName);
     const namePending = !catalogName && !fallbackName;
-    const name = catalogName || fallbackName || 'Jogo da Epic (nome pendente)';
+    const name = catalogName || fallbackName || 'Buscando nome…';
     byKey.set(accountKey, {
       id: appName ? `epic:${appName}` : accountKey,
       accountKey, source: 'epic', appid: appName, name, namePending,
@@ -927,7 +862,8 @@ const ACCOUNT_ART_FIELDS = ['cover', 'header', 'hero', 'capsule', 'logo', 'icon'
 function inheritAccountFields(game, other) {
   if (!other) return game;
   const out = { ...game };
-  if (out.namePending && other.name && !other.namePending) {
+  if (out.namePending && other.name && !other.namePending
+      && !isUselessSteamName(other.name, out.appid)) {
     out.name = other.name; out.namePending = false;
   }
   if (!out.type && other.type) {
@@ -1019,14 +955,8 @@ function replaceAccountGames(previous, next, opts = {}) {
   return { games, added, removed, kept, changed,
     total: games.length, previousTotal: prev.length };
 }
-function diffAccountGames(previous, next) {
-  const { added, removed, kept, changed, total, previousTotal } =
-    replaceAccountGames(previous, next, { inherit: false });
-  return { added, removed, kept, changed, total, previousTotal };
-}
 module.exports = {
-  parseLoginUsers, steamOpenIdUrl, STEAM_RETURN, steamIdFromClaimedId, parseOpenIdReturn,
-  parseOwnedGames, parsePlayerSummary, steamProvisionalName,
+  STEAM_RETURN, steamProvisionalName,
   parseDynamicStoreUserdata, parseSteamGamesPage, steamAccountGames,
   planSteamMetadata, steamMetaFromAppDetails, classifySteamError,
   parseSteamAchievementsPage, parseSteamAchievementsSummary,
@@ -1035,8 +965,8 @@ module.exports = {
   EPIC_CLIENT_ID, EPIC_CLIENT_SECRET, EPIC_UA, EPIC_TOKEN_URL, epicLoginUrl,
   extractEpicCode, parseEpicToken, epicTokenState, mergeEpicToken,
   epicEntitlementKey, parseEpicEntitlements, parseEpicEntitlementsPage,
-  epicEntitlementsUrl, createEpicEntitlementsPager,
+  epicEntitlementsUrl, createEpicEntitlementsPager, epicPaginationIncomplete,
   parseEpicCatalog, planEpicCatalog, epicCatalogBulkUrl, epicAccountGames,
   classifyEpicError,
-  accountGameKey, dedupeAccountGames, replaceAccountGames, diffAccountGames,
+  accountGameKey, dedupeAccountGames, replaceAccountGames,
 };
