@@ -135,6 +135,7 @@ test('findGameArt: sem Steam/Epic/GOG cai na web; falha total = vazio', async ()
     if (url.includes('epicgames.com/graphql')) return { ok: false, status: 403, json: null, text: 'cf' };
     if (url.includes('store-content')) return { ok: false, status: 404, json: null, text: '' };
     if (url.includes('gog.com')) return { ok: true, json: { products: [] } };
+    if (url.includes('wikipedia.org')) return { ok: true, json: { query: { pages: {} } } };
     if (url.includes('duckduckgo.com/?')) return { ok: true, text: 'vqd="4-999"', json: null };
     if (url.includes('i.js')) return { ok: true, json: fxj('ddg-images.json') };
     if (url.includes('bing.com')) return { ok: true, text: fx('bing-images.html'), json: null };
@@ -193,4 +194,166 @@ test('capa manual vence e nunca é sobrescrita', () => {
     coverCandidates: ['https://cdn/steam.jpg'] },
     { customCover: 'file:///C:/capas/manual.jpg' });
   assert.equal(g2.cover, 'file:///C:/capas/manual.jpg');
+});
+
+// ---------- v0.4.7: placeholder não congela, Wikipedia, régua confiável ----------
+
+test('chave de cache unifica nome grudado e limpo; relevância web idem', () => {
+  assert.equal(A.artCacheKey('MoonSweepers'), 'moon sweepers');
+  assert.equal(A.artCacheKey('Moon Sweepers'), A.artCacheKey('MoonSweepers'));
+  assert.equal(A.artCacheKey('ZenlessZoneZero'), 'zenless zone zero');
+  assert.ok(A.artSearchVariants('MoonSweepers').includes('Moon Sweepers'));
+  // Título grudado ou espaçado casa; foto da lua, não.
+  assert.equal(A.webCandidateRelevant(
+    { title: 'MoonSweepers cover art', url: 'https://x/moonsweepers.jpg' },
+    'MoonSweepers'), true);
+  assert.equal(A.webCandidateRelevant(
+    { title: 'Moon Sweepers key art', url: 'https://x/moon-sweepers.jpg' },
+    'MoonSweepers'), true);
+  assert.equal(A.webCandidateRelevant(
+    { title: 'Full moon over the lake', url: 'https://x/lua-cheia.jpg' },
+    'MoonSweepers'), false);
+});
+
+test('validação: host confiável tem régua larga e aceita sem extensão', () => {
+  // Epic sem extensão, proporção próxima e menor que a régua dura.
+  const epic = { url: 'https://cdn1.epicgames.com/offer/abc/cover-500x700',
+    width: 500, height: 700 };
+  assert.equal(A.validateArtCandidate(epic, 'cover').ok, true);
+  assert.equal(A.validateArtCandidate(epic, 'cover').trusted, true);
+  // Mesmo candidato em host qualquer: sem extensão reprova.
+  assert.equal(A.validateArtCandidate(
+    { ...epic, url: 'https://cdn.example.com/cover-500x700' }, 'cover').ok, false);
+  // GOG/Wikimedia pequenos (capa ~300x450, ícone 128x160) passam.
+  assert.equal(A.validateArtCandidate(
+    { url: 'https://images.gog.com/jogovertical.jpg', width: 260, height: 340 },
+    'cover').ok, true);
+  assert.equal(A.validateArtCandidate(
+    { url: 'https://upload.wikimedia.org/capa.jpg', width: 300, height: 450 },
+    'icon').ok, true);
+  assert.equal(A.validateArtCandidate(
+    { url: 'https://cdn.example.com/capa.jpg', width: 260, height: 340 },
+    'cover').ok, false);
+  // Lixo continua lixo mesmo com dimensão boa; sprite idem.
+  assert.equal(A.validateArtCandidate(
+    { url: 'https://i.pinimg.com/736x/cover-600x900.jpg' }, 'cover').ok, false);
+  assert.equal(A.validateArtCandidate(
+    { url: 'https://cdn1.epicgames.com/sprite-600x900.png' }, 'cover').ok, false);
+  // Proporção muito fora reprova até em host confiável.
+  assert.equal(A.validateArtCandidate(
+    { url: 'https://cdn1.epicgames.com/wide-1920x1080.jpg' }, 'cover').ok, false);
+});
+
+test('cache v3 só com chute Steam: incompleto, retenta, reserva mantida', () => {
+  const now = 1_000_000_000;
+  const guessArt = {
+    cover: ['https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/4162040/library_600x900.jpg'],
+    icon: ['https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/4162040/icon.jpg'],
+    hero: ['https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/4162040/library_hero.jpg'],
+    logo: [], header: [] };
+  // artCacheEntryV3 não marca complete só pela lista cheia.
+  const entry = A.artCacheEntryV3({ cleanName: 'Zenless Zone Zero',
+    appid: '4162040', sources: ['steam'], complete: true, art: guessArt }, now);
+  assert.equal(entry.complete, false);
+  const st = G.artCacheState(entry, now);
+  assert.equal(st.status, 'incomplete');
+  assert.equal(st.shouldRetry, true);
+  assert.equal(st.reason, 'so-chute-steam-sem-hash');
+  // Entrada antiga gravada com complete=true (v0.4.6) também retenta.
+  assert.equal(G.artCacheState({ ...entry, complete: true }, now).shouldRetry, true);
+  // Invalidação marca retryArt mantendo arte/appid como reserva.
+  const inv = G.invalidateFailedArtCache({ 'zenless zone zero': entry }, now);
+  assert.equal(inv.cache['zenless zone zero'].retryArt, true);
+  assert.equal(inv.cache['zenless zone zero'].appid, '4162040');
+  assert.ok(inv.cache['zenless zone zero'].art.cover.length);
+  assert.deepEqual(inv.invalidated, ['zenless zone zero']);
+  // Com fonte não-Steam (ou hash) volta a ser hit/complete.
+  const proven = A.artCacheEntryV3({ cleanName: 'Zenless Zone Zero',
+    appid: '4162040', sources: ['steam', 'wikipedia'], complete: false,
+    art: { ...guessArt,
+      cover: [...guessArt.cover, 'https://upload.wikimedia.org/zzz.jpg'] } }, now);
+  assert.equal(proven.complete, true);
+  assert.equal(G.artCacheState(proven, now).status, 'hit');
+  assert.equal(G.artCacheState(proven, now).shouldRetry, false);
+  const hashed = { ...entry, art: { ...guessArt, cover: [
+    'https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/4162040/0123456789abcdef0123456789abcdef01234567/library_600x900.jpg'] } };
+  assert.equal(G.artCacheState(hashed, now).shouldRetry, false);
+  // Merge: retry que só achou chute não rebaixa arte comprovada.
+  const merged = G.mergeArtCacheEntry(proven, entry, now + 1000);
+  assert.ok(merged.art.cover.some(u => /wikimedia/.test(u)));
+  assert.equal(merged.complete, true);
+});
+
+test('Wikipedia: parser casa título, ignora sufixo e decoy, sem match = null', () => {
+  const zzz = A.parseWikipediaSearch(fxj('wikipedia-zzz.json'), 'Zenless Zone Zero');
+  assert.equal(zzz.source, 'wikipedia');
+  assert.match(zzz.art.cover[0], /upload\.wikimedia\.org.*Zenless_Zone_Zero_cover_art/);
+  assert.ok(zzz.art.icon.length >= 1);
+  assert.equal(zzz.art.hero.length, 0); // retrato não vira banner
+  const moon = A.parseWikipediaSearch(
+    fxj('wikipedia-moon-sweepers.json'), 'MoonSweepers');
+  assert.equal(moon.name, 'Moon Sweepers'); // sufixo "(video game)" fora
+  assert.match(moon.art.cover[0], /Moon_Sweepers_cover/);
+  assert.ok(!JSON.stringify(moon.art).includes('FullMoon'));
+  assert.equal(A.parseWikipediaSearch(fxj('wikipedia-zzz.json'), 'Jogo Inventado'), null);
+  assert.equal(A.parseWikipediaSearch(null, 'Hades'), null);
+  assert.equal(A.parseWikipediaSearch({ query: { pages: {} } }, 'Hades'), null);
+  const url = A.wikipediaSearchUrl('MoonSweepers');
+  assert.match(url, /en\.wikipedia\.org\/w\/api\.php/);
+  assert.match(url, /gsrsearch=Moon%20Sweepers%20video%20game/);
+  assert.match(url, /prop=pageimages\|info/);
+});
+
+// Mock roteado por URL: Steam sem hash, Epic/GOG vazios, Wikipedia
+// resolve, web vazia. Devolve também as chamadas p/ conferir a ordem.
+function wikiFetch(calls) {
+  return async url => {
+    calls.push(url);
+    if (url.includes('storesearch')) return { ok: true, json: { items: [] } };
+    if (url.includes('appdetails')) return { ok: true, json: {} };
+    if (url.includes('epicgames.com/graphql')) {
+      return { ok: true, json: { data: { Catalog: { searchStore: { elements: [] } } } } };
+    }
+    if (url.includes('store-content')) return { ok: false, status: 404, json: null, text: '' };
+    if (url.includes('gog.com')) return { ok: true, json: { products: [] } };
+    if (url.includes('wikipedia.org')) {
+      return { ok: true, json: url.includes('Zenless')
+        ? fxj('wikipedia-zzz.json') : fxj('wikipedia-moon-sweepers.json') };
+    }
+    if (url.includes('duckduckgo.com')) return { ok: true, text: '', json: null };
+    if (url.includes('bing.com')) return { ok: true, text: '', json: null };
+    throw new Error('url inesperada: ' + url);
+  };
+}
+
+test('findGameArt: ZZZ (appid, chute Steam) resolve capa/ícone na Wikipedia', async () => {
+  const calls = [];
+  const r = await A.findGameArt('Zenless Zone Zero',
+    { fetchJson: wikiFetch(calls), appid: '4162040' });
+  assert.deepEqual(r.sources, ['steam', 'wikipedia']);
+  assert.ok(r.fields.coverCandidates.some(u => /wikimedia/.test(u)));
+  assert.ok(r.fields.iconCandidates.some(u => /wikimedia/.test(u)));
+  assert.equal(r.proven, true);
+  // Hero continua só chute: web foi tentada p/ hero mesmo com a cadeia
+  // Steam cheia, e complete fica false sem hero comprovado.
+  assert.ok(calls.some(u => /wallpaper/.test(decodeURIComponent(u))));
+  assert.equal(r.complete, false);
+  // Mas o cache vira hit (capa comprovada): não congela placeholder.
+  const entry = A.artCacheEntryV3(r);
+  assert.equal(G.artCacheState(entry).status, 'hit');
+  const ordem = r.tried;
+  assert.ok(ordem.indexOf('wikipedia-search') < ordem.indexOf('web-ddg'));
+});
+
+test('findGameArt: MoonSweepers (fora de loja) resolve na Wikipedia', async () => {
+  const calls = [];
+  const r = await A.findGameArt('MoonSweepers', { fetchJson: wikiFetch(calls) });
+  assert.equal(r.cleanName, 'Moon Sweepers');
+  assert.deepEqual(r.sources, ['wikipedia']);
+  assert.match(r.fields.cover, /wikimedia.*Moon_Sweepers_cover/);
+  assert.match(r.fields.icon, /wikimedia/);
+  // Busca usou o nome limpo em todas as fontes.
+  assert.ok(calls.some(u => u.includes('gsrsearch=Moon%20Sweepers')));
+  assert.ok(calls.some(u => /like%3AMoon%20Sweepers/.test(u)));
+  assert.equal(G.artCacheState(A.artCacheEntryV3(r)).shouldRetry, false);
 });
