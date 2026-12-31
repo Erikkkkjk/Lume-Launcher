@@ -1,8 +1,8 @@
 {
-  "version": "0.4.5",
-  "notes": "Sessão que acha o jogo de verdade (Zenless Zone Zero incluso): horas contando desde o clique e FPS com motivo exato quando não mede; overlay F9 abre/fecha dentro do jogo focado; jogos do Hydra no disco C: encontrados na varredura; capa e ícone do ZZZ e de quem faltava; conquistas da Steam e dos jogos de fora/Hydra; DLC não aparece mais como jogo separado; Recentes com vizinhos abrindo espaço e seleção independente por aba.",
+  "version": "0.4.6",
+  "notes": "Página de cada jogo ao clicar (banner, Jogar/Instalar, conquistas completas e DLCs); capas e ícones buscados na internet (Steam, Epic, GOG e busca de imagens) para ZZZ, Moon Sweepers e quem faltava; todos os jogos da pasta do Hydra encontrados pela configuração dele; total de conquistas de verdade (sem 13/13); sem afazeres, sem Continuar jogando, sem barra amarela nos cards, sem botão Overlay F9 e sem dicas no rodapé.",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "7c84c7ee9e19b2adafbf4df85fee158057b21237aac7fcf1904fb08236ef416e",
+  "sha256": "b4a52fefc625005d01de2ca221dbd5846540fdeb3b4b675e9455d52ce26f1710",
   "encoding": "gzip",
   "minVersion": "0.4.1"
 }
