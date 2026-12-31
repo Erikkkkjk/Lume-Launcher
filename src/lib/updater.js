@@ -8,8 +8,6 @@
 // sem Electron) para poder ser testado com `node --test`.
 const crypto = require('crypto');
 
-const UPDATE_MANIFEST_URL =
-  'https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/update.json';
 const UPDATE_PACKAGE_PATH = 'updates/app.asar.b64';
 const REPO_OWNER = 'Erikkkkjk';
 const REPO_NAME = 'Lume-Launcher';
@@ -318,7 +316,6 @@ function startupUpdateMessage(result, pending, currentVersion) {
 }
 
 module.exports = {
-  UPDATE_MANIFEST_URL,
   UPDATE_PACKAGE_PATH,
   mirrorUrls,
   manifestMirrorUrls,
