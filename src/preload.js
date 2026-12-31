@@ -1,36 +1,21 @@
 const { contextBridge, ipcRenderer } = require('electron');
-const library = require('./lib/library');
-contextBridge.exposeInMainWorld('lumeLibrary', {
-  availableSources: games => library.availableSources(games),
-  visibleGames: (games, opts) => library.visibleGames(games, opts),
-  sourceNames: library.SOURCE_NAMES,
-});
-contextBridge.exposeInMainWorld('launcher', {
-  getState: () => ipcRenderer.invoke('state:get'),
-  rescan: () => ipcRenderer.invoke('library:rescan'),
-  launch: id => ipcRenderer.invoke('game:launch', id),
-  installGame: id => ipcRenderer.invoke('game:install', id),
-  setCover: id => ipcRenderer.invoke('game:set-cover', id),
-  removeGame: id => ipcRenderer.invoke('game:remove', id),
-  addManual: () => ipcRenderer.invoke('game:add-manual'),
-  addGameFolder: () => ipcRenderer.invoke('game:add-folder'),
-  removeGameFolder: folder => ipcRenderer.invoke('game:remove-folder', folder),
-  removeManual: id => ipcRenderer.invoke('game:remove-manual', id),
-  toggleFavorite: id => ipcRenderer.invoke('game:favorite', id),
-  setTodos: (id, todos) => ipcRenderer.invoke('game:todos', id, todos),
-  saveSettings: s => ipcRenderer.invoke('settings:save', s),
-  fetchAchievements: id => ipcRenderer.invoke('game:achievements', id),
-  toggleOverlay: () => ipcRenderer.invoke('overlay:toggle'),
-  connectSteam: () => ipcRenderer.invoke('account:steam-connect'),
-  disconnectSteam: () => ipcRenderer.invoke('account:steam-disconnect'),
-  connectEpic: () => ipcRenderer.invoke('account:epic-connect'),
-  disconnectEpic: () => ipcRenderer.invoke('account:epic-disconnect'),
-  syncAccounts: () => ipcRenderer.invoke('account:sync'),
-  getUpdate: () => ipcRenderer.invoke('update:get'),
-  checkUpdate: () => ipcRenderer.invoke('update:check'),
-  installUpdate: () => ipcRenderer.invoke('update:install'),
-  onUpdateStatus: cb => ipcRenderer.on('update:status', (_e, data) => cb(data)),
-  onUpdate: cb => ipcRenderer.on('state:updated', () => cb()),
-  onOverlayData: cb => ipcRenderer.on('overlay:data', (_e, data) => cb(data)),
-  onAchievementUnlocked: cb => ipcRenderer.on('achievement:unlocked', (_e, data) => cb(data)),
-});
+// Ponte enxuta: método -> canal IPC. Sem acesso direto a Node/fs na tela.
+const api = {};
+for (const [name, channel] of Object.entries({
+  getState: 'state:get', rescan: 'library:rescan',
+  launch: 'game:launch', installGame: 'game:install',
+  setCover: 'game:set-cover', removeGame: 'game:remove',
+  addManual: 'game:add-manual', addGameFolder: 'game:add-folder',
+  removeGameFolder: 'game:remove-folder', toggleFavorite: 'game:favorite',
+  saveSettings: 'settings:save', requestFpsElevation: 'fps:request-elevation',
+  fetchAchievements: 'game:achievements',
+  connectSteam: 'account:steam-connect', disconnectSteam: 'account:steam-disconnect',
+  connectEpic: 'account:epic-connect', disconnectEpic: 'account:epic-disconnect',
+  syncAccounts: 'account:sync', getUpdate: 'update:get',
+  checkUpdate: 'update:check', installUpdate: 'update:install',
+})) api[name] = (...args) => ipcRenderer.invoke(channel, ...args);
+for (const [name, channel] of Object.entries({
+  onUpdateStatus: 'update:status', onUpdate: 'state:updated',
+  onOverlayData: 'overlay:data', onAchievementUnlocked: 'achievement:unlocked',
+})) api[name] = cb => ipcRenderer.on(channel, (_e, data) => cb(data));
+contextBridge.exposeInMainWorld('launcher', api);
