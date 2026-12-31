@@ -241,7 +241,7 @@ function fakeFsFromTree(tree) {
     index.set(norm(prefix), node);
     for (const [name, child] of Object.entries(node)) {
       const full = prefix.endsWith('\\') ? prefix + name : `${prefix}\\${name}`;
-      if (child && typeof child === 'object') walk(child, full);
+      if (child && typeof child === 'object' && !child.$symlink) walk(child, full);
       else index.set(norm(full), child);
     }
   };
@@ -251,8 +251,10 @@ function fakeFsFromTree(tree) {
       const node = index.get(norm(dir));
       if (!node || typeof node !== 'object') throw new Error('ENOENT');
       return Object.entries(node).map(([name, child]) => ({
-        name, isDirectory: () => Boolean(child && typeof child === 'object'),
+        name,
+        isDirectory: () => Boolean(child && typeof child === 'object' && !child.$symlink),
         isFile: () => !(child && typeof child === 'object'),
+        isSymbolicLink: () => Boolean(child && child.$symlink),
       }));
     },
     statSync(p) {
@@ -679,7 +681,10 @@ test('scanDriveRoots v0.4.7: biblioteca 1º, pasta do usuário, ferramenta fora'
     folders: ['D:\\MeusBaixados\\Jogo Usuario'] });
   assert.deepEqual(single.map(g => g.name), ['Jogo Usuario']);
   assert.ok(single[0].signals.includes('pasta-do-usuario'));
-  assert.deepEqual(S.scanUserFolders({ env: HYDRA_ENV, fsImpl: fake }), []);
+  const vazio = S.scanUserFolders({ env: HYDRA_ENV, fsImpl: fake });
+  assert.equal(vazio.length, 0);
+  assert.equal(vazio.stats.found, 0);
+  assert.equal(vazio.stats.truncated, false);
 });
 test('rescan v0.4.7: remove audio-studio-mcp, renomeia MoonSweepers', () => {
   const roots = S.knownGameFolderRoots(HYDRA_ENV);
@@ -740,4 +745,172 @@ test('rescan v0.4.7: remove audio-studio-mcp, renomeia MoonSweepers', () => {
     executable: 'C:\\Games\\MoonSweepers\\MoonSweepers.exe' }],
     { roots, env: HYDRA_ENV });
   assert.equal(store[0].name, 'MoonSweepers');
+});
+
+// ---------- v0.4.8: varredura funda, limites, dedupe estável ----------
+test('pasta do usuário funda: categoria, vários jogos, exe enterrado, ferramenta fora', () => {
+  const fake = fakeFsFromTree(JSON.parse(fx('deep-tree.json')));
+  const progress = [];
+  const found = S.scanUserFolders({ env: { USERPROFILE: 'C:\\Users\\Erik' },
+    fsImpl: fake, folders: ['D:\\Meus Jogos'],
+    onProgress: p => progress.push(p) });
+  const names = found.map(g => g.name);
+  // Fundo em categoria\subcategoria, cadeia a\b\c\d\e\f, vários jogos
+  // dentro da mesma pasta-mãe (Pacote + Jogo Um + Jogo Dois), exe em
+  // Binaries\Win64 e em game\bin\x64, indie pequeno com dados.
+  for (const ok of ['Jogo Fundo', 'Pacote', 'Jogo Um', 'Jogo Dois',
+    'Jogo Sete', 'Jogo Indie']) {
+    assert.ok(names.includes(ok), `${ok} devia entrar: ${names.join(', ')}`);
+  }
+  for (const bad of ['audio-studio-mcp', 'Instalador Legal', 'So Ajudante',
+    'Categoria', 'Coleção', 'a']) {
+    assert.ok(!names.includes(bad), `${bad} não devia entrar: ${names.join(', ')}`);
+  }
+  const fundo = found.find(g => g.name === 'Jogo Fundo');
+  assert.match(fundo.executable, /Binaries\\Win64\\JogoFundo-Win64-Shipping\.exe$/);
+  assert.equal(fundo.installLocation,
+    'D:\\Meus Jogos\\Categoria\\Subcategoria\\Profundo\\Jogo Fundo');
+  const dois = found.find(g => g.name === 'Jogo Dois');
+  assert.match(dois.executable, /game\\bin\\x64\\JogoDois\.exe$/);
+  assert.ok(found.every(g => g.signals.includes('pasta-do-usuario')));
+  // Junction p/ a própria raiz: não seguiu (sem loop), contou no stats.
+  assert.ok(found.stats.symlinksSkipped >= 1, JSON.stringify(found.stats));
+  assert.equal(found.stats.truncated, false);
+  assert.equal(found.stats.found, found.length);
+  // Progresso p/ o main mostrar: raiz, achados e fim.
+  assert.ok(progress.some(p => p.phase === 'root'));
+  assert.ok(progress.some(p => p.phase === 'found'));
+  assert.equal(progress[progress.length - 1].phase, 'done');
+  // Remoção lembrada continua valendo fundo.
+  const again = S.scanUserFolders({ env: {}, fsImpl: fake,
+    folders: ['D:\\Meus Jogos'], removed: [S.removedKey(fundo)] });
+  assert.ok(!again.some(g => g.name === 'Jogo Fundo'));
+  assert.ok(again.some(g => g.name === 'Jogo Sete'));
+  // Rescan aceita tudo que a pasta do usuário achou.
+  const out = S.replaceScanGames([], found,
+    { roots: S.knownGameFolderRoots({}), env: {} });
+  assert.deepEqual(out.map(g => g.name).sort(), names.slice().sort());
+});
+test('varredura automática funda: disco fundo entra, sistema/Desktop/Downloads fora', () => {
+  const fake = fakeFsFromTree(JSON.parse(fx('deep-tree.json')));
+  const found = S.scanDriveRoots({ env: { USERPROFILE: 'C:\\Users\\Erik' },
+    drives: ['C'], fsImpl: fake,
+    includeHydraLibrary: false, includeHydraFolders: false });
+  const names = found.map(g => g.name);
+  // C:\Biblioteca\Repacks\2024\Extra\Jogo Profundo Dois (5 níveis).
+  assert.ok(names.includes('Jogo Profundo Dois'), names.join(', '));
+  for (const bad of ['Jogo Escondido PF', 'Jogo Desktop', 'Jogo Downloads']) {
+    assert.ok(!names.includes(bad), `${bad} não devia entrar: ${names.join(', ')}`);
+  }
+  // Mas pasta escolhida explicitamente pode ser Desktop/Downloads.
+  const chosen = S.scanUserFolders({ env: { USERPROFILE: 'C:\\Users\\Erik' },
+    fsImpl: fake, folders: ['C:\\Users\\Erik\\Desktop',
+      'C:\\Users\\Erik\\Downloads'] });
+  assert.deepEqual(chosen.map(g => g.name).sort(),
+    ['Jogo Desktop', 'Jogo Downloads']);
+});
+test('varredura com teto: pasta gigante corta com stats, sem travar nem loop', () => {
+  const tree = { 'D:\\': { Gigante: {} } };
+  for (let i = 0; i < 200; i++) {
+    tree['D:\\'].Gigante[`Pasta ${i}`] = {
+      [`Jogo${i}.exe`]: 30000000, 'dados.pak': 90000000,
+      Sub: { 'arquivo.txt': 1000 },
+    };
+  }
+  const fake = fakeFsFromTree(tree);
+  const byDirs = S.scanUserFolders({ env: {}, fsImpl: fake,
+    folders: ['D:\\Gigante'], maxDirs: 60 });
+  assert.equal(byDirs.stats.truncated, true);
+  assert.equal(byDirs.stats.truncateReason, 'pastas');
+  assert.ok(byDirs.length > 0 && byDirs.length < 200);
+  // Teto de tempo com relógio injetado.
+  let t = 1000000;
+  const byTime = S.scanUserFolders({ env: {}, fsImpl: fake,
+    folders: ['D:\\Gigante'], maxMs: 5000, now: () => (t += 1000) });
+  assert.equal(byTime.stats.truncated, true);
+  assert.equal(byTime.stats.truncateReason, 'tempo');
+  // Teto de candidatos.
+  const byCount = S.scanUserFolders({ env: {}, fsImpl: fake,
+    folders: ['D:\\Gigante'], maxCandidates: 5 });
+  assert.equal(byCount.length, 5);
+  // scanFolderTree devolve { games, stats } p/ integração nova.
+  const deep = S.scanFolderTree({ env: {}, fsImpl: fake,
+    roots: ['D:\\Gigante'], mode: 'relaxed', maxCandidates: 3 });
+  assert.equal(deep.games.length, 3);
+  assert.equal(deep.stats.found, 3);
+});
+test('dedupe estável: conta x scan, Epic instalado, DOOM x DOOM, DLC x base', () => {
+  // Cópia scan sem appid + cópia da conta do mesmo jogo: uma só, com
+  // appid/horas completados pelo duplicado descartado.
+  const merged = S.dedupeGames([
+    [{ id: 'scan:x', source: 'scan', name: 'Hades',
+      installLocation: 'C:\\Hydra\\Hades', executable: 'C:\\Hydra\\Hades\\Hades.exe' }],
+    [{ id: 'steam:1145360', accountKey: 'steam:1145360', source: 'steam',
+      appid: '1145360', name: 'Hades', accountPlaytimeMinutes: 900 }],
+  ]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].name, 'Hades');
+  assert.equal(merged[0].appid, '1145360');
+  assert.equal(merged[0].accountPlaytimeMinutes, 900);
+  // Conta ainda provisória casa pela chave estável quando o scan já
+  // tem appid (arte/biblioteca Hydra): nome real do scan vence.
+  const prov = S.dedupeGames([
+    [{ id: 'scan:x', source: 'scan', name: 'Hades', appid: '1145360',
+      installLocation: 'C:\\Hydra\\Hades' }],
+    [{ id: 'steam:1145360', accountKey: 'steam:1145360', source: 'steam',
+      appid: '1145360', name: 'Jogo Steam 1145360', namePending: true }],
+  ]);
+  assert.equal(prov.length, 1);
+  assert.equal(prov[0].name, 'Hades');
+  // Epic instalado (manifesto) x conta: casa por namespace+catalogItemId
+  // mesmo com nome/id diferentes; instalado (loja) vence.
+  const epic = S.dedupeGames([
+    [{ id: 'epic:Fortnite', source: 'epic', appid: 'Fortnite', name: 'Fortnite',
+      namespace: 'fn', catalogItemId: 'abc123', installed: true,
+      installLocation: 'D:\\Epic\\Fortnite' }],
+    [{ id: 'epic:fn:abc123', accountKey: 'epic:fn:abc123', source: 'epic',
+      appid: '', name: 'Fortnite Battle Royale', namespace: 'fn',
+      catalogItemId: 'abc123', cover: 'https://cdn/fn.jpg' }],
+  ]);
+  assert.equal(epic.length, 1);
+  assert.equal(epic[0].installed, true);
+  assert.equal(epic[0].cover, 'https://cdn/fn.jpg');
+  // Mesmo nome, appids diferentes: jogos distintos, os dois ficam.
+  const doom = S.dedupeGames([[
+    { id: 'steam:2280', accountKey: 'steam:2280', source: 'steam',
+      appid: '2280', name: 'DOOM' },
+    { id: 'steam:379720', accountKey: 'steam:379720', source: 'steam',
+      appid: '379720', name: 'DOOM' },
+  ]]);
+  assert.equal(doom.length, 2);
+  // DLC e base de mesmo nome não se apagam (groupDlcs agrupa depois).
+  const dlc = S.dedupeGames([[
+    { id: 'steam:730', source: 'steam', appid: '730', name: 'Jogo X' },
+    { id: 'steam:731', source: 'steam', appid: '731', name: 'Jogo X',
+      isDlc: true, type: 'dlc', parentAppid: '730' },
+  ]]);
+  assert.equal(dlc.length, 2);
+  // Remoção lembrada nunca esconde jogo de loja/conta, só scan/manual.
+  const removed = [S.removedKey({ id: 'steam:730', source: 'steam',
+    name: 'Counter-Strike 2' })];
+  const kept = S.dedupeGames([[
+    { id: 'steam:730', source: 'steam', appid: '730', name: 'Counter-Strike 2' },
+    { id: 'scan:y', source: 'scan', name: 'Counter-Strike 2',
+      installLocation: 'C:\\Games\\CS2' },
+  ]], removed);
+  assert.deepEqual(kept.map(g => g.id), ['steam:730']);
+});
+test('rescan: pasta do usuário em AppData entra; biblioteca Hydra não', () => {
+  const roots = S.knownGameFolderRoots(HYDRA_ENV);
+  const out = S.replaceScanGames([], [
+    { id: 'scan:u2', source: 'scan', name: 'Jogo Escolhido',
+      installLocation: 'C:\\Users\\Erik\\AppData\\Local\\MeusJogos\\JogoEscolhido',
+      executable: 'C:\\Users\\Erik\\AppData\\Local\\MeusJogos\\JogoEscolhido\\JogoEscolhido.exe',
+      signals: ['pasta-do-usuario'], confidence: 'high' },
+    { id: 'scan:l2', source: 'scan', name: 'Jogo Registro AppData',
+      installLocation: 'C:\\Users\\Erik\\AppData\\Local\\JogoRegistro',
+      executable: 'C:\\Users\\Erik\\AppData\\Local\\JogoRegistro\\JogoRegistro.exe',
+      signals: ['hydra-library'], confidence: 'high' },
+  ], { roots, env: HYDRA_ENV });
+  assert.deepEqual(out.map(g => g.name), ['Jogo Escolhido']);
 });
