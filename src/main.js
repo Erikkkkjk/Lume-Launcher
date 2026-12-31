@@ -35,6 +35,7 @@ const dataPath = () => path.join(app.getPath('userData'), 'lume-launcher-data.js
 let store = { favorites: [], todos: {}, manualGames: [], sessions: [], lastFps: {}, achievements: {},
   steamMeta: {}, settings: {},
   removedGames: [], customCovers: {}, scanGames: [], artCache: {}, schemaCache: {}, localAch: {},
+  gameFolders: [], // pastas de jogos escolhidas pelo usuário (varridas sempre)
   accountGames: { steam: [], epic: [] }, epicCatalog: {}, epicAuth: '',
   accounts: { steam: { connected: false, steamId: '', personaName: '', lastSync: null, error: '' },
     epic: { connected: false, displayName: '', accountId: '', lastSync: null, error: '' } } };
@@ -53,6 +54,17 @@ function loadStore() {
       delete store.settings.steamId;
       saveStore();
     }
+    // Pastas de jogos do usuário: só strings, sem duplicar.
+    store.gameFolders = [...new Set((Array.isArray(store.gameFolders)
+      ? store.gameFolders : []).filter(p => typeof p === 'string' && p.trim())
+      .map(p => p.trim()))];
+    // Higiene v0.4.7: ferramenta que entrou como jogo (audio-studio-mcp)
+    // sai já na carga, e nome grudado de jogo de fora é limpo
+    // (MoonSweepers -> Moon Sweepers) sem esperar o rescan.
+    const beforeScan = (store.scanGames || []).length;
+    store.scanGames = (store.scanGames || [])
+      .filter(g => g && !isToolGame(g)).map(cleanOutsideName);
+    if (store.scanGames.length !== beforeScan) saveStore();
   } catch {}
 }
 let localGames = []; // instalados Steam/Epic (varredura local)
@@ -73,6 +85,52 @@ function saveStore() {
 }
 function notify() { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('state:updated'); }
 function commit() { rebuildGames(); saveStore(); notify(); }
+
+// Chave única do cache de arte pelo nome LIMPO: "MoonSweepers" e
+// "Moon Sweepers" são o mesmo jogo e a mesma entrada (antes cada grafia
+// tinha seu cache e a busca boa de uma não servia para a outra).
+function artKeyFor(name) {
+  return typeof Art.artCacheKey === 'function'
+    ? Art.artCacheKey(name)
+    : S.normalizeName(S.cleanGameFolderName(name));
+}
+function getArtCache(name) {
+  const key = artKeyFor(name);
+  if (store.artCache[key]) return store.artCache[key];
+  // Chaves legadas (nome cru normalizado / sem espaços) ainda valem.
+  const legacy = [S.normalizeName(name),
+    S.normalizeName(name).replace(/ /g, ''),
+    S.normalizeName(S.cleanGameFolderName(name)).replace(/ /g, '')];
+  for (const k of legacy) if (k && store.artCache[k]) return store.artCache[k];
+  return undefined;
+}
+function setArtCache(name, entry) {
+  const key = artKeyFor(name);
+  store.artCache[key] = entry;
+  for (const k of [S.normalizeName(name),
+    S.normalizeName(name).replace(/ /g, '')]) {
+    if (k && k !== key) delete store.artCache[k];
+  }
+}
+// Ferramenta dev/áudio que entrou como "jogo" (audio-studio-mcp) nunca
+// aparece, mesmo antes do primeiro rescan substituir os resultados.
+function isToolGame(g) {
+  if (!g || (g.source !== 'scan' && g.source !== 'manual')) return false;
+  if (typeof S.isNotGameName === 'function') {
+    return S.isNotGameName(g.name)
+      || (g.executable && S.isNotGameName(path.win32.basename(g.executable, '.exe')));
+  }
+  return /\bmcp\b|audio[- ]studio/i.test(String(g.name || ''));
+}
+// Nome de exibição limpo p/ jogo de fora: MoonSweepers -> Moon Sweepers.
+function cleanOutsideName(g) {
+  if (!g || (g.source !== 'scan' && g.source !== 'manual')) return g;
+  if (g.name && !/\s/.test(g.name)) {
+    const clean = S.cleanGameFolderName(g.name);
+    if (clean && clean !== g.name) return { ...g, name: clean };
+  }
+  return g;
+}
 
 // ---------- Atualização automática (manifesto no repositório) ----------
 // Atualizador próprio, sem instalador: lê o update.json no repositório,
@@ -466,8 +524,8 @@ async function scanLocal() {
     let artBudget = 40;
     for (const g of found) {
       if ((g.source !== 'steam' && g.source !== 'epic') || !g.name) continue;
-      const key = S.normalizeName(g.name);
-      const cached = store.artCache[key];
+      const key = artKeyFor(g.name);
+      const cached = getArtCache(g.name);
       const state = artCacheState(cached);
       if (!state.shouldRetry) {
         const art = Art.artFromCacheEntry(cached);
@@ -509,13 +567,16 @@ function rebuildGames() {
       namespace: g.namespace || a.namespace, catalogItemId: g.catalogItemId || a.catalogItemId,
       lastPlayedUnix: g.lastPlayedUnix || a.lastPlayedUnix || null };
   };
-  const manual = store.manualGames.map(g => ({ ...g, source: 'manual' }));
+  const manual = store.manualGames.map(g => cleanOutsideName({ ...g, source: 'manual' }))
+    .filter(g => !isToolGame(g));
+  const scanned = (store.scanGames || []).map(cleanOutsideName)
+    .filter(g => !isToolGame(g));
   // Remoção lembrada vale só p/ scan/manual: jogo de conta/loja nunca some
   // da Biblioteca por causa dela.
   const removedForScanManual = (store.removedGames || [])
     .filter(r => /^(scan|manual):/.test(r.id || ''));
   const deduped = S.dedupeGames([
-    localGames.map(enrich), manual.map(enrich), store.scanGames.map(enrich), account,
+    localGames.map(enrich), manual.map(enrich), scanned.map(enrich), account,
   ], removedForScanManual);
   // DLC de tipo confirmado não é jogo separado: sai da grade e vai para
   // os detalhes do jogo base (dlcs[]). Nome parecido sem confirmação
@@ -548,7 +609,7 @@ function refreshLocalAchievements(force = false) {
   for (const g of [...store.scanGames, ...store.manualGames]) {
     if (!g) continue;
     if (!/^\d+$/.test(g.appid || '')) {
-      const cached = store.artCache[S.normalizeName(g.name)];
+      const cached = getArtCache(g.name);
       if (cached && cached.appid) {
         g.appid = String(cached.appid);
         Object.assign(g, steamArtFromCache(cached) || steamCoverUrls(g.appid));
@@ -597,8 +658,8 @@ async function scanGames() { await scanLocal(); return rebuildGames(); }
 // frente). Com artOnly (jogo Steam que já tem appid), a busca pelo nome
 // é só pela arte e NÃO sobrescreve appid/id/launchUri do jogo.
 async function findSteamArt(game, opts = {}) {
-  const key = S.normalizeName(game.name);
-  const cached = store.artCache[key];
+  const key = artKeyFor(game.name);
+  const cached = getArtCache(game.name);
   const applyArt = fields => {
     if (!fields) return false;
     Art.applyArtToGame(game, fields, { artOnly: opts.artOnly });
@@ -619,7 +680,7 @@ async function findSteamArt(game, opts = {}) {
     });
     const entry = Art.artCacheEntryV3(result);
     if (entry) {
-      store.artCache[key] = mergeArtCacheEntry(cached, entry);
+      setArtCache(game.name, mergeArtCacheEntry(cached, entry));
       const details = result.steamDetails;
       if (details && details.type) {
         game.type = details.type; game.isDlc = Boolean(details.isDlc);
@@ -631,7 +692,7 @@ async function findSteamArt(game, opts = {}) {
     // Nada em nenhuma fonte: falha com expiração curta (6h), sem apagar
     // um acerto antigo que ainda serve de reserva.
     if (!cached || !Art.artFromCacheEntry(cached)) {
-      store.artCache[key] = Art.artMissEntry();
+      setArtCache(game.name, Art.artMissEntry());
       saveStore();
     }
   } catch (e) { console.log('[arte] busca falhou:', e.message); }
@@ -666,6 +727,9 @@ async function scanInstalled() {
   // sem voltar a poluir com utilitários. Registro continua fora.
   const resolved = S.scanDriveRoots({ env: process.env,
     drives: ['C', 'D', 'E', 'F', 'G'], removed: store.removedGames,
+    // Pasta escolhida pelo usuário (ex.: onde os jogos do Hydra estão):
+    // varrida sempre, saída garantida se a detecção automática falhar.
+    extraFolders: store.gameFolders || [],
     knownPaths: localGames.map(g => g.installLocation).filter(Boolean) })
     .slice(0, 220);
   for (const g of resolved) {
@@ -678,8 +742,7 @@ async function scanInstalled() {
   // com teto por rescan; cache completo não consome teto.
   let searchBudget = 80;
   const searchArt = async game => {
-    const key = S.normalizeName(game.name);
-    if (artCacheState(store.artCache[key]).shouldRetry) {
+    if (artCacheState(getArtCache(game.name)).shouldRetry) {
       if (searchBudget <= 0) return false;
       searchBudget -= 1;
     }
@@ -756,6 +819,14 @@ function publicState() {
       };
     }),
     accounts: accountsState(),
+    gameFolders: [...(store.gameFolders || [])],
+    // Diagnóstico discreto na Biblioteca: quantos jogos de cada fonte.
+    sourceCounts: {
+      steam: games.filter(g => g.source === 'steam').length,
+      epic: games.filter(g => g.source === 'epic').length,
+      account: games.filter(g => g.installed === false).length,
+      outside: games.filter(g => g.source === 'manual' || g.source === 'scan').length,
+    },
     overlayHotkey: { ...overlayHotkey },
     settings: {},
     activeGameId: activeSession ? activeSession.gameId : null,
@@ -1931,6 +2002,27 @@ ipcMain.handle('game:add-manual', async () => {
   }
   saveStore(); rebuildGames(); notify();
   return publicState();
+});
+// Pasta de jogos escolhida pelo usuário: fica salva e é varrida em toda
+// atualização da biblioteca (saída garantida p/ jogos do Hydra etc.).
+ipcMain.handle('game:add-folder', async () => {
+  const res = await dialog.showOpenDialog(mainWin, {
+    title: 'Escolha a pasta onde seus jogos estão',
+    properties: ['openDirectory'] });
+  if (res.canceled || !res.filePaths[0]) return publicState();
+  const folder = res.filePaths[0];
+  if (!(store.gameFolders || []).some(p =>
+    p.toLowerCase() === folder.toLowerCase())) {
+    store.gameFolders = [...(store.gameFolders || []), folder];
+    saveStore();
+  }
+  return libraryRescan();
+});
+ipcMain.handle('game:remove-folder', async (_e, folder) => {
+  store.gameFolders = (store.gameFolders || [])
+    .filter(p => p.toLowerCase() !== String(folder || '').toLowerCase());
+  saveStore();
+  return libraryRescan();
 });
 function removeGame(id) {
   const game = games.find(g => g.id === id);
