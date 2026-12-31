@@ -1,0 +1,6 @@
+lixo-binario !auth! {"accessToken":"NAO_VAZAR_TOKEN_DE_TESTE","refreshToken":"NAO_VAZAR_REFRESH_DE_TESTE","executablePath":"C:\\Users\\Erik\\AppData\\Roaming\\hydralauncher\\auth-helper.exe"} mais lixo
+!games!steam:1234560 {"title":"Moon Sweepers","objectId":"1234560","shop":"steam","executablePath":"C:\\Hydra\\MoonSweepers\\MoonSweepers.exe","installPath":"C:\\Hydra\\MoonSweepers","lastTimePlayed":null}
+!games!steam:999001 {"title":"Jogo Biblioteca","objectId":999001,"shop":"steam","executablePath":"D:\\JogosBaixados\\JogoBiblioteca\\JogoBiblioteca.exe","downloadPath":"D:\\JogosBaixados\\JogoBiblioteca"}
+!games!epic:abc123 {"name":"Jogo Sumido","object_id":"abc123","store":"epic","executablePath":"E:\\Sumiu\\JogoSumido\\JogoSumido.exe","installPath":"E:\\Sumiu\\JogoSumido"}
+!games!steam:555000 {"title":"audio-studio-mcp","objectId":"555000","shop":"steam","executablePath":"C:\\Ferramentas\\audio-studio-mcp\\audio-studio-mcp.exe","installPath":"C:\\Ferramentas\\audio-studio-mcp"}
+!preferences! {"downloadsPath":"D:\\HydraDownloads","language":"pt-BR"}
