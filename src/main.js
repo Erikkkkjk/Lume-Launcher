@@ -14,6 +14,7 @@ const { groupDlcs } = require('./lib/library');
 const A = require('./lib/accounts');
 const H = require('./lib/achievements');
 const S = require('./lib/scan');
+const Art = require('./lib/art');
 const sessionLib = require('./lib/session');
 const { parseTasklistCsv, snapshotPids, createSessionController,
   describeSessionState, buildProcessListCommand,
@@ -464,18 +465,18 @@ async function scanLocal() {
     // varredura e por sessão do app.
     let artBudget = 40;
     for (const g of found) {
-      if (g.source !== 'steam' || !g.name) continue;
+      if ((g.source !== 'steam' && g.source !== 'epic') || !g.name) continue;
       const key = S.normalizeName(g.name);
       const cached = store.artCache[key];
       const state = artCacheState(cached);
       if (!state.shouldRetry) {
-        const art = steamArtFromCache(cached);
+        const art = Art.artFromCacheEntry(cached);
         if (art) { const { appid, ...rest } = art; Object.assign(g, rest); }
         continue;
       }
       if (artBudget <= 0 || !artTracker.shouldAttempt(key)) {
         // Sem orçamento: usa o cache incompleto como reserva.
-        const art = cached && steamArtFromCache(cached);
+        const art = cached && Art.artFromCacheEntry(cached);
         if (art) { const { appid, ...rest } = art; Object.assign(g, rest); }
         continue;
       }
@@ -563,11 +564,18 @@ function refreshLocalAchievements(force = false) {
       : H.readLocalAchievements(process.env, appid, g.installLocation || '', fs, { hydraData });
     if (local.appid && !appid) { g.appid = String(local.appid); changed = true; }
     if (local.list.length) {
+      // Total REAL só vem do schema completo (defs públicas). Arquivo
+      // local lista só as desbloqueadas — tratar isso como total era o
+      // bug do "13/13". Sem schema: total null, UI mostra só desbloqueadas.
       const defCount = ((store.schemaCache[local.appid || appid] || {}).defList || []).length;
-      const base = local.summary || { unlocked: local.list.filter(a => a.achieved).length,
-        total: local.list.length };
-      const summary = { unlocked: base.unlocked,
-        total: Math.max(base.total, defCount), at: new Date().toISOString() };
+      const unlocked = local.list.filter(a => a.achieved).length;
+      const summary = { unlocked,
+        total: defCount > 0 ? Math.max(defCount, unlocked) : null,
+        totalKnown: defCount > 0,
+        at: new Date().toISOString() };
+      if (!defCount && (local.appid || appid)) {
+        ensureAchievementSchema(String(local.appid || appid));
+      }
       const prev = store.localAch[g.id];
       if (!prev || prev.unlocked !== summary.unlocked || prev.total !== summary.total) {
         store.localAch[g.id] = summary;
@@ -583,55 +591,51 @@ async function scanGames() { await scanLocal(); return rebuildGames(); }
 // Arte/appid pela busca da loja Steam, com cache local. Com artOnly
 // (jogo Steam que já tem appid), busca pelo nome só pela arte com hash
 // e NÃO sobrescreve appid/id/launchUri do jogo.
+// Arte multi-fonte (v0.4.6): Steam oficial -> catálogo Epic -> GOG ->
+// busca de imagens na web, com validação de proporção e cache v3.
+// Trocar capa manual continua vencendo (publicState põe a manual na
+// frente). Com artOnly (jogo Steam que já tem appid), a busca pelo nome
+// é só pela arte e NÃO sobrescreve appid/id/launchUri do jogo.
 async function findSteamArt(game, opts = {}) {
   const key = S.normalizeName(game.name);
   const cached = store.artCache[key];
-  const applyArt = art => {
-    if (!art) return false;
-    const { appid, ...rest } = art;
-    Object.assign(game, rest);
-    if (!opts.artOnly && appid) game.appid = appid;
+  const applyArt = fields => {
+    if (!fields) return false;
+    Art.applyArtToGame(game, fields, { artOnly: opts.artOnly });
     return true;
   };
-  // Acerto completo vale; falha/sem-hash retenta (teto por sessão).
-  if (!artCacheState(cached).shouldRetry) return applyArt(steamArtFromCache(cached));
+  // Acerto completo vale; falha/incompleto retenta (teto por sessão).
+  if (!artCacheState(cached).shouldRetry) return applyArt(Art.artFromCacheEntry(cached));
   if (!artTracker.shouldAttempt(key)) {
-    return cached ? applyArt(steamArtFromCache(cached)) : false;
+    return cached ? applyArt(Art.artFromCacheEntry(cached)) : false;
   }
   artTracker.recordAttempt(key);
   try {
-    // Variantes do nome (sem espaços, sigla expandida etc.): a busca da
-    // loja nem sempre casa "MoonSweepers" com "Moon Sweepers".
-    let match = null;
-    for (const term of S.searchNameVariants(game.name)) {
-      const url = `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(term)}&l=portuguese&cc=BR`;
-      const { ok, json } = await fetchJson(url, {}, 8000);
-      match = ok && json ? S.pickSteamSearchMatch(game.name, json.items) : null;
-      if (match) break;
-    }
-    if (match) {
-      // appdetails traz as URLs exatas com hash (capa, ícone, header) e
-      // o tipo (jogo/DLC) — é o que resolve jogo novo tipo ZZZ.
-      let details = null;
-      try {
-        const url = `https://store.steampowered.com/api/appdetails?appids=${match.appid}&filters=basic&cc=br&l=portuguese`;
-        const { ok, json } = await fetchJson(url, {}, 8000);
-        if (ok) details = parseSteamAppDetails(json, match.appid);
-      } catch { /* arte da busca já ajuda */ }
-      const entry = mergeArtCacheEntry(cached,
-        artCacheEntry({ ...match, ...(details || {}) }));
-      store.artCache[key] = entry;
+    const result = await Art.findGameArt(game.name, {
+      fetchJson, appid: game.appid || '',
+      knownArt: cached ? { tinyImage: cached.tinyImage, headerImage: cached.headerImage,
+        capsuleImage: cached.capsuleImage, capsuleImageV5: cached.capsuleImageV5,
+        iconUrl: cached.iconUrl } : {},
+    });
+    const entry = Art.artCacheEntryV3(result);
+    if (entry) {
+      store.artCache[key] = mergeArtCacheEntry(cached, entry);
+      const details = result.steamDetails;
       if (details && details.type) {
         game.type = details.type; game.isDlc = Boolean(details.isDlc);
         game.parentAppid = details.parentAppid || '';
       }
       saveStore();
-      return applyArt(steamArtFromCache(entry) || steamArtFromSearchMatch(match));
+      return applyArt({ appid: result.appid, ...result.fields });
     }
-    store.artCache[key] = { missAt: Date.now() };
-    saveStore();
-  } catch { /* offline: tenta de novo no próximo rescan */ }
-  return cached ? applyArt(steamArtFromCache(cached)) : false;
+    // Nada em nenhuma fonte: falha com expiração curta (6h), sem apagar
+    // um acerto antigo que ainda serve de reserva.
+    if (!cached || !Art.artFromCacheEntry(cached)) {
+      store.artCache[key] = Art.artMissEntry();
+      saveStore();
+    }
+  } catch (e) { console.log('[arte] busca falhou:', e.message); }
+  return cached ? applyArt(Art.artFromCacheEntry(cached)) : false;
 }
 function listExes(dir, depth = 0) {
   let entries = [];
@@ -686,7 +690,7 @@ async function scanInstalled() {
       await Promise.allSettled(list.slice(i, i + 6).map(searchArt));
     }
   };
-  await searchBatch(store.manualGames.filter(g => !g.appid));
+  await searchBatch(store.manualGames);
   await searchBatch(resolved);
   store.scanGames = S.replaceScanGames(store.scanGames, resolved,
     { removed: store.removedGames, roots: S.knownGameFolderRoots(process.env),
@@ -737,7 +741,8 @@ function publicState() {
         ...g,
         installed: Boolean(g.installed),
         accountPlaytimeMinutes: g.accountPlaytimeMinutes ?? null,
-        achievementsSummary: ach && ach.total ? { unlocked: ach.unlocked, total: ach.total } : null,
+        achievementsSummary: ach && (ach.total || ach.unlocked)
+          ? { unlocked: ach.unlocked || 0, total: ach.total || null } : null,
         achievementsError: (store.achievements[g.id] || {}).error || '',
         icon: g.icon || null, iconCandidates: g.iconCandidates || [],
         cover: custom ? pathToFileURL(custom).href : (g.cover || null),
@@ -1340,17 +1345,23 @@ const normAchName = s => String(s || '').normalize('NFD')
   .replace(/[\u0300-\u036f]/g, '').toLowerCase()
   .replace(/^(ach|achievement)[ _-]/, '')
   .replace(/[^a-z0-9]+/g, ' ').trim();
+const schemaFetchInFlight = new Set();
 async function fetchSteamAchievementDefs(appid) {
   const cached = store.schemaCache[appid];
-  if (cached && cached.defList && Date.now() - cached.at < 30 * 24 * 3600 * 1000) return cached;
+  if (cached && cached.defList && cached.defList.length
+      && Date.now() - cached.at < 30 * 24 * 3600 * 1000) return cached;
+  // Falha recente não martela a Steam: tenta de novo em 6h.
+  if (cached && cached.failedAt && Date.now() - cached.failedAt < 6 * 3600 * 1000) {
+    return cached.defList && cached.defList.length ? cached : { defs: {}, defList: [] };
+  }
   try {
-    const { ok, text } = await fetchJson(
-      `https://steamcommunity.com/stats/${appid}/achievements`, {}, 12000)
-      .then(r => ({ ok: r.ok, text: r.text }));
-    const list = ok && typeof A.parseSteamAchievementsPage === 'function'
-      ? A.parseSteamAchievementsPage(text) : [];
-    const defList = (list || []).filter(a => a && a.name).map(a => ({
-      displayName: a.name, description: a.description || '',
+    // Schema completo sem chave (stats/<appid> e app/<appid>, pt + en
+    // para casar apiName): é daqui que vem o TOTAL real de conquistas.
+    const schema = await H.fetchSteamAchievementSchema(appid,
+      url => fetchJson(url, {}, 12000));
+    const defList = ((schema && schema.list) || []).filter(a => a && a.name).map(a => ({
+      displayName: a.name, englishName: a.englishName || '',
+      description: a.description || '',
       icon: a.icon || '', icongray: a.iconGray || a.icongray || '' }));
     if (defList.length) {
       const defs = {};
@@ -1360,7 +1371,22 @@ async function fetchSteamAchievementDefs(appid) {
       return store.schemaCache[appid];
     }
   } catch (e) { console.log('[steam] defs de conquistas indisponíveis:', e.message); }
-  return cached || { defs: {}, defList: [] };
+  store.schemaCache[appid] = { ...(cached || {}), failedAt: Date.now() };
+  saveStore();
+  return cached && cached.defList && cached.defList.length ? cached : { defs: {}, defList: [] };
+}
+// Busca o schema em background (uma vez por appid) para o total real
+// aparecer no painel sem precisar abrir a página do jogo.
+function ensureAchievementSchema(appid) {
+  if (!appid || schemaFetchInFlight.has(appid)) return;
+  const cached = store.schemaCache[appid];
+  if (cached && cached.defList && cached.defList.length) return;
+  if (cached && cached.failedAt && Date.now() - cached.failedAt < 6 * 3600 * 1000) return;
+  schemaFetchInFlight.add(appid);
+  fetchSteamAchievementDefs(appid)
+    .then(() => { refreshLocalAchievements(true); rebuildGames(); notify(); })
+    .catch(() => {})
+    .finally(() => schemaFetchInFlight.delete(appid));
 }
 async function fetchSteamSchema(appid) {
   return (await fetchSteamAchievementDefs(appid)).defs || {};
@@ -1829,31 +1855,14 @@ async function fetchAchievements(game) {
 async function localAchievementsResult(game, localList) {
   const appid = /^\d+$/.test(game.appid || '') ? String(game.appid) : '';
   const { defList } = appid ? await fetchSteamAchievementDefs(appid) : { defList: [] };
-  // Casa arquivo local (apiName) com a def pública (nome) por nome
-  // normalizado; apiName sem def entra no fim, def sem arquivo = bloqueada.
-  const byNorm = new Map(localList.map(a => [normAchName(a.apiName), a]));
-  const used = new Set();
-  const list = (defList || []).map(d => {
-    const a = byNorm.get(normAchName(d.displayName));
-    if (a) used.add(a.apiName);
-    return { name: d.displayName, description: d.description || '',
-      achieved: Boolean(a && a.achieved), unlockTime: a ? a.unlockTime : null,
-      icon: d.icon || '', iconGray: d.icongray || '' };
-  });
-  for (const a of localList) {
-    if (used.has(a.apiName)) continue;
-    const d = findAchievementDef(appid, a.apiName);
-    // Nome/descrição/ícone que já vêm da fonte local (Hydra/schema
-    // Goldberg) vencem o casamento aproximado com as defs públicas.
-    list.push({ name: a.name || (d && d.displayName) || a.apiName.replace(/_/g, ' '),
-      description: a.description || (d && d.description) || '',
-      achieved: Boolean(a.achieved),
-      unlockTime: a.unlockTime, icon: a.icon || (d && d.icon) || '',
-      iconGray: a.iconGray || a.icongray || (d && d.icongray) || '' });
-  }
-  const result = { total: list.length, unlocked: list.filter(a => a.achieved).length,
-    list, at: new Date().toISOString(), source: 'local' };
-  store.localAch[game.id] = { unlocked: result.unlocked, total: result.total, at: result.at };
+  // Cruza desbloqueadas locais com o schema completo (total real,
+  // bloqueadas com ícone). Sem schema: total null, nunca 13/13.
+  const merged = H.mergeSchemaWithLocal(defList || [], localList);
+  const result = { total: merged.total, totalKnown: merged.totalKnown,
+    unlocked: merged.unlocked, list: merged.list,
+    at: new Date().toISOString(), source: 'local' };
+  store.localAch[game.id] = { unlocked: result.unlocked, total: result.total,
+    totalKnown: result.totalKnown, at: result.at };
   saveStore(); notify();
   return result;
 }
