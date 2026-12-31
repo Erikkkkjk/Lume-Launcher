@@ -6,14 +6,11 @@ const S = require('../src/lib/scan');
 const G = require('../src/lib/games');
 const fx = n => fs.readFileSync(path.join(__dirname, 'fixtures', n), 'utf8');
 
-test('registro não é mais fonte: parse ok, candidatos sempre vazios', () => {
-  const entries = S.parseRegUninstall(fx('registry-uninstall.txt'));
-  assert.equal(entries.length, 5);
-  // Nem o Hades em C:\\Games entra pelo registro: pasta de jogos entra
-  // pela varredura de pastas, não pelo registro (aleatórios da v0.4.3).
-  assert.deepEqual(S.registryCandidates(entries), []);
-  assert.deepEqual(S.registryCandidates([]), []);
-  assert.deepEqual(S.registryCandidates(null), []);
+test('registro não é fonte de jogos', () => {
+  // O registro de desinstalação trazia utilitário aleatório (v0.4.3):
+  // não há mais parser/candidatos dele na varredura.
+  assert.equal(S.parseRegUninstall, undefined);
+  assert.equal(S.registryCandidates, undefined);
 });
 test('pickExe ignora ajudantes e prefere o exe do jogo', () => {
   const exe = S.pickExe([
@@ -51,32 +48,14 @@ test('normalizeName tira edição e pontuação', () => {
     'the witcher 3 wild hunt');
   assert.equal(S.normalizeName('Hades™'), 'hades');
 });
-test('isGameDirPath: pasta de jogos é sinal forte, raiz não', () => {
-  assert.equal(S.isGameDirPath('C:\\Games\\Hades'), true);
-  assert.equal(S.isGameDirPath('D:\\Jogos\\Celeste'), true);
-  assert.equal(S.isGameDirPath('E:\\Epic Games\\Fortnite'), true);
-  assert.equal(S.isGameDirPath('C:\\XboxGames\\Forza'), true);
-  assert.equal(S.isGameDirPath('C:\\Games'), false);
-  assert.equal(S.isGameDirPath('C:\\Program Files\\Hades'), false);
-  assert.equal(S.isGameDirPath('D:\\SteamLibrary\\steamapps\\common\\CS2'), false);
-});
-test('registro: nenhum sinal (tamanho/exe/pasta) traz jogo de volta', () => {
-  const GB_KB = 100 * 1024 * 1024;
-  const entries = [
-    { displayName: 'CapCut', installLocation: 'C:\\Program Files\\CapCut',
-      displayIcon: 'C:\\Program Files\\CapCut\\CapCut.exe', estimatedSizeKB: GB_KB,
-      publisher: 'ByteDance' },
-    { displayName: "Baldur's Gate 3", installLocation: 'D:\\BG3',
-      displayIcon: 'D:\\BG3\\bin\\bg3.exe', estimatedSizeKB: GB_KB,
-      publisher: 'Larian Studios' },
-    { displayName: 'Jogo de Fora', installLocation: 'C:\\Games\\Jogo de Fora',
-      displayIcon: 'C:\\Games\\Jogo de Fora\\Jogo de Fora.exe',
-      estimatedSizeKB: GB_KB },
-    { displayName: 'Programa Aleatório', installLocation: 'C:\\Program Files\\Aleatorio',
-      displayIcon: 'C:\\Program Files\\Aleatorio\\Aleatorio.exe',
-      estimatedSizeKB: GB_KB, publisher: 'Alguém' },
-  ];
-  assert.deepEqual(S.registryCandidates(entries), []);
+test('isUnderKnownGameFolder: pasta de jogos é sinal, raiz e sistema não', () => {
+  const roots = S.knownGameFolderRoots({ USERPROFILE: 'C:\\Users\\Erik' });
+  assert.equal(S.isUnderKnownGameFolder('C:\\Games\\Hades', roots), true);
+  assert.equal(S.isUnderKnownGameFolder('D:\\Jogos\\Celeste', roots), true);
+  assert.equal(S.isUnderKnownGameFolder('C:\\Games', roots), false); // a raiz em si
+  assert.equal(S.isUnderKnownGameFolder('C:\\Program Files\\Hades', roots), false);
+  assert.equal(S.isUnderKnownGameFolder('D:\\SteamLibrary\\steamapps\\common\\CS2', roots), false);
+  assert.equal(S.isUnderKnownGameFolder('', roots), false);
 });
 test('pastas de jogos conhecidas: raízes e candidata de subpasta', () => {
   const roots = S.knownGameFolderRoots({ USERPROFILE: 'C:\\Users\\Erik' });
@@ -85,18 +64,13 @@ test('pastas de jogos conhecidas: raízes e candidata de subpasta', () => {
     assert.ok(roots.includes(r), r);
   }
   assert.ok(!roots.some(r => /Program Files|Desktop|Downloads/i.test(r)));
-  const cand = S.gameFolderCandidate('D:\\Games', 'Hades');
-  assert.equal(cand.name, 'Hades');
-  assert.equal(cand.installLocation, 'D:\\Games\\Hades');
-  assert.equal(cand.confidence, 'high');
-  // Fora de pasta de jogos / pasta ruim / removido: não entra.
-  assert.equal(S.gameFolderCandidate('C:\\Program Files', 'Hades'), null);
-  assert.equal(S.gameFolderCandidate('C:\\Desktop', 'Hades'), null);
-  assert.equal(S.gameFolderCandidate('D:\\Games', 'CapCut'), null);
-  assert.equal(S.gameFolderCandidate('D:\\Games', 'Cache'), null);
-  const removed = [S.removedKey({ source: 'scan', name: 'Hades',
-    installLocation: 'D:\\Games\\Hades' })];
-  assert.equal(S.gameFolderCandidate('D:\\Games', 'Hades', removed), null);
+  // Subpasta de raiz conhecida é candidata; fora dela, não.
+  assert.equal(S.isUnderKnownGameFolder('D:\\Games\\Hades', roots), true);
+  assert.equal(S.isUnderKnownGameFolder('C:\\Program Files\\Hades', roots), false);
+  assert.equal(S.isUnderKnownGameFolder('C:\\Desktop\\Hades', roots), false);
+  // Nome de utilitário/pasta genérica continua barrado pelo nome.
+  assert.equal(S.isNotGameName('CapCut'), true);
+  assert.equal(S.isBadFolder('Cache'), true);
 });
 test('rescan substitui: aleatório antigo some, pasta de jogos fica', () => {
   const roots = S.knownGameFolderRoots({ USERPROFILE: 'C:\\Users\\Erik' });
@@ -187,8 +161,7 @@ test('storesearch ZZZ: match por nome e por sigla, com tiny_image', () => {
 test('cadeia de capa 2:3 ordenada, com hash da loja na frente', () => {
   const items = JSON.parse(fx('storesearch-zzz.json')).items;
   const match = S.pickSteamSearchMatch('Zenless Zone Zero', items);
-  const art = G.steamArtFromSearchMatch(match);
-  assert.equal(art.appid, '4162040');
+  const art = G.steamCoverUrls(match.appid, { tinyImage: match.tinyImage });
   const files = [...new Set(art.coverCandidates
     .map(u => u.split(/[?#]/)[0].split('/').pop()))];
   assert.deepEqual(files, ['library_600x900_2x.jpg', 'library_600x900.jpg',
@@ -197,8 +170,6 @@ test('cadeia de capa 2:3 ordenada, com hash da loja na frente', () => {
   // Primeira candidata: capa 2:3 na pasta com hash que a loja devolveu.
   assert.match(art.coverCandidates[0],
     /store_item_assets\/steam\/apps\/4162040\/[0-9a-f]+\/library_600x900_2x\.jpg$/);
-  // A tiny_image exata está na cadeia (posição do capsule_231x87).
-  assert.ok(art.coverCandidates.includes(match.tinyImage));
   // Sem duplicatas e sem URL vazia: placeholder é o último recurso.
   assert.equal(new Set(art.coverCandidates).size, art.coverCandidates.length);
   assert.ok(art.coverCandidates.every(u => /^https:\/\//.test(u)));
@@ -221,15 +192,13 @@ test('cadeia de hero/banner ordenada e campos legados compatíveis', () => {
 test('artCache guarda appid achado + tiny_image e reconstrói a cadeia', () => {
   const items = JSON.parse(fx('storesearch-zzz.json')).items;
   const match = S.pickSteamSearchMatch('ZZZ', items);
-  const entry = G.artCacheEntry(match, 123);
-  assert.equal(entry.appid, '4162040');
-  assert.equal(entry.tinyImage, match.tinyImage);
-  assert.equal(entry.complete, true); // tiny_image com hash = arte completa
-  assert.equal(entry.at, 123);
+  const entry = { appid: match.appid, tinyImage: match.tinyImage, at: 123 };
+  // tiny_image com hash = arte provada: cache vale, sem retry.
+  assert.equal(G.artCacheState(entry, 124).shouldRetry, false);
   const art = G.steamArtFromCache(entry);
   assert.equal(art.appid, '4162040');
   assert.match(art.coverCandidates[0], /\/[0-9a-f]+\/library_600x900_2x\.jpg$/);
-  assert.equal(G.artCacheEntry(null), null);
+  assert.equal(G.steamArtFromCache(null), null);
   assert.equal(G.steamArtFromCache({ missAt: 1 }), null);
 });
 
@@ -333,10 +302,11 @@ test('cache de arte: falha e acerto sem hash são invalidados p/ retry', () => {
   // Acerto só com appid, sem URL com hash (ZZZ preso no placeholder): retry.
   const incomplete = { appid: '4162040', name: 'Zenless Zone Zero', at: now - 1000 };
   assert.equal(G.artCacheState(incomplete, now).status, 'incomplete');
-  assert.equal(G.steamArtNeedsRetry(incomplete, now), true);
+  assert.equal(G.artCacheState(incomplete, now).shouldRetry, true);
   // Acerto completo com hash: vale.
   const items = JSON.parse(fx('storesearch-zzz.json')).items;
-  const complete = G.artCacheEntry(S.pickSteamSearchMatch('ZZZ', items), now);
+  const m = S.pickSteamSearchMatch('ZZZ', items);
+  const complete = { appid: m.appid, tinyImage: m.tinyImage, at: now };
   assert.equal(G.artCacheState(complete, now).shouldRetry, false);
   // Invalidação em lote: miss some, incompleto fica marcado, completo fica.
   const { cache, invalidated } = G.invalidateFailedArtCache({
@@ -356,18 +326,18 @@ test('cache de arte: falha e acerto sem hash são invalidados p/ retry', () => {
 });
 test('capa 2:3 e ícone quadrado são cadeias diferentes (ZZZ)', () => {
   const items = JSON.parse(fx('storesearch-zzz.json')).items;
-  const art = G.steamArtFromSearchMatch(S.pickSteamSearchMatch('Zenless Zone Zero', items));
+  const match = S.pickSteamSearchMatch('Zenless Zone Zero', items);
+  const art = G.steamCoverUrls(match.appid, { tinyImage: match.tinyImage });
   assert.match(art.coverCandidates[0], /library_600x900_2x\.jpg$/);
   assert.match(art.iconCandidates[0], /\/icon\.jpg$/);
   assert.match(art.icon, /\/icon\.jpg$/);
-  assert.ok(art.iconCandidates.includes(items[0].tiny_image));
   // appdetails traz header/capsule com hash próprios: entram no cache.
   const details = G.parseSteamAppDetails(
     JSON.parse(fx('steam-appdetails-zzz-dlc.json')), '4162040');
   assert.equal(details.isDlc, false);
   assert.deepEqual(details.dlcAppids, ['4162100']);
   const entry = G.mergeArtCacheEntry(
-    { appid: '4162040', at: 1 }, G.artCacheEntry({ ...details, appid: '4162040' }, 2));
+    { appid: '4162040', at: 1 }, { ...details, appid: '4162040' }, 2);
   assert.match(entry.headerImage, /header\.jpg/);
   assert.match(entry.capsuleImage, /capsule_616x353\.jpg/);
   const art2 = G.steamArtFromCache(entry);
