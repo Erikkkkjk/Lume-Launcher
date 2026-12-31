@@ -3,10 +3,10 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const {
-  matchProcess, anyProcessUnder, parseTasklistCsv, createTracker,
-  detectGameProcess, snapshotPids, createSessionController,
-  describeSessionState, isHelperProcess, deriveKnownNames,
-  buildProcessListScript, buildProcessListCommand, parseProcessListOutput,
+  parseTasklistCsv, detectGameProcess, snapshotPids,
+  createSessionController, describeSessionState, classifyHelperProcess,
+  isOwnProcess, deriveKnownNames, buildProcessListScript,
+  buildProcessListCommand, parseProcessListOutput,
 } = require('../src/lib/session');
 // Testes de FPS ficam aqui porque a v0.4.5 não tem test/fps.test.js
 // próprio nesta frente; a lógica é de src/lib/fps.js.
@@ -21,36 +21,47 @@ const procs = [
   { ProcessId: 20, Name: 'cs2.exe', ExecutablePath: 'D:\\SteamLibrary\\steamapps\\common\\CS2\\game\\bin\\cs2.exe' },
   { ProcessId: 21, Name: 'CrashReporter.exe', ExecutablePath: 'D:\\SteamLibrary\\steamapps\\common\\CS2\\CrashReporter.exe' },
 ];
-test('matchProcess: filho lançado pela loja, dentro da pasta', () => {
-  const m = matchProcess(procs, { installLocation: 'D:\\SteamLibrary\\steamapps\\common\\CS2' });
-  assert.equal(m.ProcessId, 20);
-  assert.equal(matchProcess(procs, { pid: 21 }).Name, 'CrashReporter.exe');
-  assert.equal(matchProcess(procs, { executable: 'D:\\SteamLibrary\\steamapps\\common\\CS2\\game\\bin\\cs2.exe' }).ProcessId, 20);
-  assert.equal(matchProcess([procs[2]], { installLocation: 'D:\\SteamLibrary\\steamapps\\common\\CS2' }), null);
-  assert.equal(matchProcess(procs, { processName: 'cs2.exe' }).ProcessId, 20);
+test('detecção: filho lançado pela loja, dentro da pasta', () => {
+  const dir = 'D:\\SteamLibrary\\steamapps\\common\\CS2';
+  assert.equal(detectGameProcess(procs, { installLocation: dir }).pid, 20);
+  assert.equal(detectGameProcess(procs,
+    { executable: `${dir}\\game\\bin\\cs2.exe` }).pid, 20);
+  // Só o ajudante na pasta: sem principal (não mede FPS de crash reporter).
+  const onlyHelper = detectGameProcess([procs[2]], { installLocation: dir });
+  assert.equal(onlyHelper.process, null);
+  assert.equal(onlyHelper.alive, true);
 });
 test('parseTasklistCsv: reserva sem caminho', () => {
   const list = parseTasklistCsv('"cs2.exe","1234","Console","1","100.000 K"\r\n"steam.exe","999","Console","1","50.000 K"');
   assert.deepEqual(list.map(p => p.ProcessId), [1234, 999]);
 });
-test('tracker: fecha em poucos segundos, com anti-flicker', () => {
-  const t = createTracker({ startedAt: 0 });
-  assert.equal(t.update(2000, false), 'waiting');
-  assert.equal(t.update(4000, true), 'running');
-  assert.equal(t.foundAt, 4000);
-  assert.equal(t.update(60000, true), 'running');
-  assert.equal(t.update(62000, false), 'running'); // 1 ausência: flicker
-  assert.equal(t.update(64000, true), 'running');
-  assert.equal(t.update(66000, false), 'running');
-  assert.equal(t.update(68000, false), 'running'); // 2ª ausência: ainda paciente
-  assert.equal(t.update(70000, false), 'ended'); // 3ª ausência: encerra
+const CS2_DIR = 'D:\\SteamLibrary\\steamapps\\common\\CS2';
+const gameProcs = [procs[1]];
+const otherProcs = [procs[0]]; // listagem válida, jogo ausente
+const mkController = (opts = {}) => createSessionController(
+  { startedAt: 0, installLocation: CS2_DIR, gameName: 'Counter-Strike 2', ...opts });
+const stateAt = (t, now, processes, known) =>
+  t.update({ now, processes, known }).state;
+
+test('sessão: fecha em poucos segundos, com anti-flicker', () => {
+  const t = mkController();
+  assert.equal(stateAt(t, 2000, otherProcs), 'waiting');
+  const confirmed = t.update({ now: 4000, processes: gameProcs });
+  assert.equal(confirmed.state, 'running');
+  assert.equal(confirmed.justConfirmed, true);
+  assert.equal(stateAt(t, 60000, gameProcs), 'running');
+  assert.equal(stateAt(t, 62000, otherProcs), 'running'); // 1 ausência: flicker
+  assert.equal(stateAt(t, 64000, gameProcs), 'running');
+  assert.equal(stateAt(t, 66000, otherProcs), 'running');
+  assert.equal(stateAt(t, 68000, otherProcs), 'running'); // 2ª: ainda paciente
+  assert.equal(stateAt(t, 70000, otherProcs), 'ended'); // 3ª: encerra
 });
-test('tracker: nunca apareceu vira notfound sem inventar tempo', () => {
-  const t = createTracker({ startedAt: 0, notFoundMs: 10000 });
-  assert.equal(t.update(5000, false), 'waiting');
-  assert.equal(t.update(11000, false), 'notfound');
+test('sessão: nunca apareceu vira notfound sem inventar tempo', () => {
+  const t = mkController({ notFoundMs: 10000 });
+  assert.equal(stateAt(t, 5000, otherProcs), 'waiting');
+  assert.equal(stateAt(t, 11000, otherProcs), 'notfound');
 });
-test('matchProcess ignora o próprio launcher, overlay e PresentMon', () => {
+test('detecção ignora o próprio launcher, overlay e PresentMon', () => {
   const withOwn = [
     { ProcessId: 1, Name: 'Lume Launcher.exe',
       ExecutablePath: 'C:\\Users\\Erik\\AppData\\Local\\Programs\\Lume Launcher\\Lume Launcher.exe' },
@@ -59,39 +70,37 @@ test('matchProcess ignora o próprio launcher, overlay e PresentMon', () => {
       ExecutablePath: 'C:\\Users\\Erik\\AppData\\Local\\lume-launcher\\electron.exe' },
     ...procs,
   ];
-  assert.equal(matchProcess(withOwn, { pid: 1 }), null);
-  assert.equal(matchProcess(withOwn, { processName: 'PresentMon.exe' }), null);
-  assert.equal(matchProcess(withOwn,
-    { executable: 'C:\\Users\\Erik\\AppData\\Local\\Programs\\Lume Launcher\\Lume Launcher.exe' }), null);
-  assert.equal(matchProcess(withOwn,
-    { installLocation: 'D:\\SteamLibrary\\steamapps\\common\\CS2' }).ProcessId, 20);
+  assert.equal(isOwnProcess(withOwn[0]), true);
+  assert.equal(isOwnProcess(withOwn[1]), true);
+  assert.equal(detectGameProcess(withOwn,
+    { executable: withOwn[0].ExecutablePath }).process, null);
+  assert.equal(detectGameProcess(withOwn, { installLocation: CS2_DIR }).pid, 20);
 });
-test('anyProcessUnder: ajudante na pasta indica jogo vivo', () => {
-  const dir = 'D:\\SteamLibrary\\steamapps\\common\\CS2';
-  assert.equal(anyProcessUnder(procs, dir), true);
-  assert.equal(anyProcessUnder([procs[2]], dir), true); // só CrashReporter
-  assert.equal(anyProcessUnder([procs[0]], dir), false);
-  assert.equal(anyProcessUnder(procs, ''), false);
-  assert.equal(anyProcessUnder([], dir), false);
+test('ajudante na pasta indica jogo vivo, sem virar principal', () => {
+  const onlyHelper = detectGameProcess([procs[2]], { installLocation: CS2_DIR });
+  assert.equal(onlyHelper.alive, true);
+  assert.equal(onlyHelper.process, null);
+  assert.equal(detectGameProcess([procs[0]], { installLocation: CS2_DIR }).alive, false);
+  assert.equal(detectGameProcess(procs, { installLocation: '' }).alive, false);
 });
-test('tracker: known=false não conta como ausência', () => {
-  const t = createTracker({ startedAt: 0, notFoundMs: 10000 });
-  assert.equal(t.update(20000, false, false), 'waiting'); // sem notfound
-  assert.equal(t.update(21000, true), 'running');
+test('sessão: known=false não conta como ausência', () => {
+  const t = mkController({ notFoundMs: 10000 });
+  assert.equal(stateAt(t, 20000, otherProcs, false), 'waiting'); // sem notfound
+  assert.equal(stateAt(t, 21000, gameProcs), 'running');
   // Listagem falhando várias vezes: sessão não morre.
-  assert.equal(t.update(30000, false, false), 'running');
-  assert.equal(t.update(40000, false, false), 'running');
-  assert.equal(t.update(50000, false, false), 'running');
+  assert.equal(stateAt(t, 30000, otherProcs, false), 'running');
+  assert.equal(stateAt(t, 40000, otherProcs, false), 'running');
+  assert.equal(stateAt(t, 50000, otherProcs, false), 'running');
   // Ausências de verdade contam do zero depois disso.
-  assert.equal(t.update(52000, false), 'running');
-  assert.equal(t.update(54000, false), 'running');
-  assert.equal(t.update(56000, false), 'ended');
+  assert.equal(stateAt(t, 52000, otherProcs), 'running');
+  assert.equal(stateAt(t, 54000, otherProcs), 'running');
+  assert.equal(stateAt(t, 56000, otherProcs), 'ended');
 });
-test('tracker: ausência contínua de 6s encerra mesmo com poucos polls', () => {
-  const t = createTracker({ startedAt: 0 });
-  assert.equal(t.update(1000, true), 'running');
-  assert.equal(t.update(10000, false), 'running');
-  assert.equal(t.update(16500, false), 'ended'); // 6,5s sem aparecer
+test('sessão: ausência contínua de 6s encerra mesmo com poucos polls', () => {
+  const t = mkController();
+  assert.equal(stateAt(t, 1000, gameProcs), 'running');
+  assert.equal(stateAt(t, 10000, otherProcs), 'running');
+  assert.equal(stateAt(t, 16500, otherProcs), 'ended'); // 6,5s sem aparecer
 });
 
 // ---------- v0.4.5: detecção combinada (caso ZZZ) ----------
@@ -115,8 +124,6 @@ test('ZZZ: exe real fora da pasta é achado (novo + filho do launcher + caminho 
   assert.ok(d.signals.includes('path-mentions-game'));
   assert.ok(d.signals.includes('foreground'));
   assert.equal(d.confidence, 'high');
-  // matchProcess também: ajudante na pasta não bloqueia mais o resto.
-  assert.equal(matchProcess(zzz.jogoAberto, zzzOpts).ProcessId, 420);
 });
 
 test('ZZZ sem baseline e sem foreground: caminho que menciona o jogo + nome derivado bastam', () => {
@@ -148,8 +155,8 @@ test('detecção: dentro da pasta de instalação, ignorando ajudantes como prin
   const d = detectGameProcess(list, { installLocation: dir });
   assert.equal(d.pid, 20);
   assert.equal(d.helpers.length, 2);
-  assert.equal(isHelperProcess(list[1]), true);
-  assert.equal(isHelperProcess(list[0]), false);
+  assert.ok(classifyHelperProcess(list[1])); // CrashReporter = ajudante
+  assert.equal(classifyHelperProcess(list[0]), null);
   // Só ajudantes: sem principal; sem baseline, mantém/confirmava como vivo.
   const onlyHelpers = detectGameProcess(list.slice(1), { installLocation: dir });
   assert.equal(onlyHelpers.process, null);
