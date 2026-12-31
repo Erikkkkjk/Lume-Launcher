@@ -1,0 +1,15 @@
+{"pages":1,"productCount":3,"products":[
+ {"id":"1341727167","slug":"ultimate_adom","title":"Ultimate ADOM - Caverns of Chaos","productType":"game",
+  "coverVertical":"https://images.gog-statics.com/aaaa1111.jpg",
+  "coverHorizontal":"https://images.gog-statics.com/aaaa2222.png",
+  "logo":"https://images.gog-statics.com/aaaa3333.png",
+  "galaxyBackgroundImage":"https://images.gog-statics.com/aaaa4444.jpg","screenshots":[]},
+ {"id":"999000111","slug":"hades","title":"Hades","productType":"game",
+  "coverVertical":"https://images.gog-statics.com/hadesvertical0001.jpg",
+  "coverHorizontal":"https://images.gog-statics.com/hadeshorizontal01.png",
+  "logo":"https://images.gog-statics.com/hadeslogo00000001.png",
+  "galaxyBackgroundImage":"https://images.gog-statics.com/hadesgalaxy000001.jpg",
+  "screenshots":["https://images.gog-statics.com/hadesshot00000001_{formatter}.jpg"]},
+ {"id":"555000111","slug":"hades_dlc","title":"Hades - Soundtrack","productType":"dlc",
+  "coverVertical":"https://images.gog-statics.com/hadesdlc000000001.jpg"}
+]}
