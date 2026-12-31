@@ -126,36 +126,6 @@ const SOFT_BAD_EXE = /(helper|launcher|config|settings|editor|server|dedicated|b
 const BAD_EXE = new RegExp(`${HARD_BAD_EXE.source}|${SOFT_BAD_EXE.source}`, 'i');
 function isBadExe(name) { return BAD_EXE.test(String(name || '')); }
 
-// Pasta de jogos = sinal forte: segmento Games/Jogos/Game/Jogo (ou contendo
-// "games"/"jogos" como palavra, ex.: "Epic Games", "Jogos Instalados") que
-// não seja o último segmento (a pasta do jogo fica dentro dela).
-function isGameDirPath(p) {
-  const segs = String(p || '').split(/[\\/]+/).filter(Boolean);
-  return segs.slice(0, -1).some(s =>
-    /^(games|jogos|game|jogo)$/i.test(s)
-    || /\b(games|jogos)\b/i.test(s)
-    || /^xboxgames$/i.test(s));
-}
-
-// Saída de `reg query <chave> /s`: blocos HKEY_... + valores indentados.
-function parseRegUninstall(text) {
-  const entries = [];
-  let cur = null;
-  for (const line of String(text || '').split(/\r?\n/)) {
-    if (/^HKEY_/i.test(line.trim())) { cur = { key: line.trim() }; entries.push(cur); continue; }
-    const m = line.match(/^\s{2,}(\S+)\s+REG_(?:SZ|EXPAND_SZ|DWORD)\s+(.*)$/);
-    if (m && cur) cur[m[1]] = m[2].trim();
-  }
-  return entries.map(e => ({
-    key: e.key, displayName: e.DisplayName || '',
-    installLocation: (e.InstallLocation || '').replace(/^"|"$/g, ''),
-    displayIcon: (e.DisplayIcon || '').replace(/^"|"$/g, '').replace(/,-?\d+$/, ''),
-    uninstallString: e.UninstallString || '', publisher: e.Publisher || '',
-    estimatedSizeKB: e.EstimatedSize ? parseInt(e.EstimatedSize, 16) || 0 : 0,
-    systemComponent: e.SystemComponent === '0x1',
-    parentKeyName: e.ParentKeyName || '',
-  }));
-}
 function cleanDisplayName(name) {
   return String(name || '').replace(/\s+v?\d+(\.\d+){1,3}\s*$/i, '').replace(/\s+/g, ' ').trim();
 }
@@ -198,15 +168,6 @@ function exeNameMatch(base, gameName) {
     .filter(w => w.length > 1 || /^\d+$/.test(w)).map(w => w[0]).join('');
   return initials.length >= 3 && (base === initials || base.startsWith(initials));
 }
-// REMOVIDO como fonte (v0.4.3, feedback do Erik): candidatos do registro
-// de desinstalação traziam "jogos aleatórios" mesmo com heurísticas de
-// confiança. A função fica só para compatibilidade de assinatura com o
-// main (que pode parar de consultar o registro e apagar o loop de
-// regQueryAll): retorna SEMPRE vazio, qualquer que seja a entrada.
-// parseRegUninstall idem: mantido exportado, sem uso na varredura.
-function registryCandidates(_entries) {
-  return [];
-}
 // Pastas de jogos conhecidas: únicas raízes da varredura fora das lojas.
 function knownGameFolderRoots(env = {}, drives = ['C', 'D', 'E', 'F']) {
   const roots = [];
@@ -219,9 +180,6 @@ function knownGameFolderRoots(env = {}, drives = ['C', 'D', 'E', 'F']) {
   }
   return [...new Set(roots)];
 }
-function isKnownGameFolderRoot(root) {
-  return /(^|\\)(games|jogos|game|hydra)$/i.test(String(root || '').replace(/\\+$/, ''));
-}
 function isUnderKnownGameFolder(installLocation, roots = knownGameFolderRoots(process.env)) {
   const loc = String(installLocation || '').replace(/\/+$/, '').toLowerCase();
   if (!loc) return false;
@@ -229,16 +187,6 @@ function isUnderKnownGameFolder(installLocation, roots = knownGameFolderRoots(pr
     const root = String(r || '').replace(/\\+$/, '').toLowerCase();
     return root && loc.startsWith(root + '\\') && loc.length > root.length + 1;
   });
-}
-// Candidata de uma subpasta de pasta de jogos conhecida (ou null).
-// O main ainda resolve o exe com pickExe; sem exe válido, não entra.
-function gameFolderCandidate(root, folderName, removed = []) {
-  const name = cleanGameFolderName(folderName);
-  if (!name || !isKnownGameFolderRoot(root) || isBadFolder(folderName)) return null;
-  const cand = { name, installLocation: path.win32.join(root, folderName),
-    executable: '', sizeBytes: null, source: 'scan', category: 'direct',
-    signals: ['games-folder'], confidence: 'high' };
-  return isRemoved(cand, removed) ? null : cand;
 }
 // Escolhe o exe principal numa listagem [{name,size}] da pasta do jogo.
 // Exe pequeno (<512KB) que não casa com o nome é descartado (ajudante);
@@ -1413,11 +1361,11 @@ function replaceScanGames(previous, next, opts = {}) {
   return out;
 }
 module.exports = {
-  normalizeName, NOT_GAME, isNotGameName, isBadExe, parseRegUninstall, cleanDisplayName,
+  normalizeName, NOT_GAME, isNotGameName, isBadExe, cleanDisplayName,
   cleanGameFolderName, searchNameVariants,
-  isGameDirPath, registryCandidates, pickExe, isBadFolder, pickSteamSearchMatch,
-  knownGameFolderRoots, isKnownGameFolderRoot, isUnderKnownGameFolder,
-  gameFolderCandidate, replaceScanGames,
+  pickExe, isBadFolder, pickSteamSearchMatch,
+  knownGameFolderRoots, isUnderKnownGameFolder,
+  replaceScanGames,
   isSystemFolderName, isContainerFolderName, isExcludedScanPath,
   isGenericFolderName,
   scoreGameFolder, scanDriveRoots, collectFolderFiles,
