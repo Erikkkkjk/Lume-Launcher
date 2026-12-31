@@ -150,7 +150,8 @@ test('readHydraAchievements lê AppData do Hydra (fs falso)', () => {
   const miss = H.readHydraAchievements(env, '730', fake);
   assert.equal(miss.found, false);
   assert.match(miss.reason, /Hydra/);
-  assert.deepEqual(Object.keys(H.discoverHydraAchievementAppIds(env, fake)), ['1145360']);
+  // Appid sem registro no Hydra: não inventa lista nem total.
+  assert.equal(H.readHydraAchievements(env, '999999', fake).found, false);
 });
 test('appid na pasta do jogo + motivo quando não há fonte', () => {
   const files = {
