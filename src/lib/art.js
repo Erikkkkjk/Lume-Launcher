@@ -10,7 +10,9 @@
 //      store-content por slug do nome.
 //   3. GOG: catálogo público catalog.gog.com (coverVertical/logo/hero) e
 //      o embed antigo como reserva.
-//   4. Imagens na web (último recurso): DuckDuckGo images (vqd + i.js) e
+//   4. Wikipedia/Wikimedia: API pública sem chave (generator=search +
+//      pageimages); capa oficial costuma ser a imagem da página.
+//   5. Imagens na web (último recurso): DuckDuckGo images (vqd + i.js) e
 //      Bing images (HTML público), com validação dura de relevância —
 //      "Moon Sweepers" NÃO pode virar foto da lua; sem candidato que
 //      case nome+proporção+tamanho, fica o placeholder.
@@ -40,6 +42,13 @@ function cleanArtSearchName(name) {
     .replace(/\s+v?\d+(\.\d+){1,3}\s*$/i, ' ')
     .replace(/\s+/g, ' ').replace(/[\s\-–—:]+$/, '').trim();
   return s || String(name || '').trim();
+}
+// Chave única do artCache: nome grudado e nome limpo são o MESMO jogo
+// ('MoonSweepers' e 'Moon Sweepers' -> 'moon sweepers'). O main deve
+// usar esta chave p/ ler/gravar, senão o acerto de uma grafia não
+// serve p/ outra e a busca (ou o placeholder) se repete à toa.
+function artCacheKey(name) {
+  return S.normalizeName(cleanArtSearchName(name));
 }
 // Variantes da mais limpa à crua (sem subtítulo ajuda em loja que lista
 // só o título base; a crua ajuda quando o subtítulo é o diferencial).
@@ -117,16 +126,34 @@ const KIND_RULES = {
   header: { ratio: 1.75, minRatio: 1.25, maxRatio: 2.8, minW: 460, minH: 200 },
   logo: { ratio: 2.2, minRatio: 0.6, maxRatio: 6, minW: 200, minH: 60 },
 };
+// Host confiável (CDN de loja/Wikimedia) tem régua mais larga: arte
+// oficial em proporção próxima vale mais que placeholder (capa da
+// Wikipedia costuma ser ~300x450; thumb de loja nem sempre é 2:3 exato).
+// Host qualquer mantém a régua dura acima; JUNK_* barra nos dois casos.
+const TRUSTED_KIND_RULES = {
+  cover: { minRatio: 0.45, maxRatio: 1.0, minW: 200, minH: 260 },
+  icon: { minRatio: 0.6, maxRatio: 1.6, minW: 96, minH: 96 },
+  hero: { minRatio: 1.2, maxRatio: 3.2, minW: 640, minH: 300 },
+  header: { minRatio: 1.1, maxRatio: 3.2, minW: 400, minH: 160 },
+  logo: { minRatio: 0.5, maxRatio: 8, minW: 160, minH: 48 },
+};
 function validateArtCandidate(cand, kind) {
-  const rule = KIND_RULES[kind] || KIND_RULES.cover;
   const url = normalizeArtUrl(cand && cand.url);
   const reasons = [];
   if (!/^https:\/\/[^\s]+$/i.test(url)) reasons.push('url-invalida');
   let host = '';
   try { host = new URL(url).hostname; } catch { reasons.push('url-invalida'); }
   if (host && JUNK_HOST.test(host)) reasons.push('dominio-lixo');
+  const trusted = Boolean(host) && TRUSTED_HOST.test(host) && !JUNK_HOST.test(host);
+  const rule = trusted
+    ? { ...(KIND_RULES[kind] || KIND_RULES.cover),
+      ...(TRUSTED_KIND_RULES[kind] || TRUSTED_KIND_RULES.cover) }
+    : (KIND_RULES[kind] || KIND_RULES.cover);
   const pathOnly = url.split(/[?#]/)[0];
-  if (!/\.(jpe?g|png|webp)$/i.test(pathOnly)) reasons.push('nao-e-imagem');
+  // CDN de loja às vezes serve imagem sem extensão no caminho.
+  if (!/\.(jpe?g|png|webp)$/i.test(pathOnly) && !trusted) {
+    reasons.push('nao-e-imagem');
+  }
   if (/\.(gif|svg|bmp|ico)$/i.test(pathOnly)) reasons.push('formato-ruim');
   if (JUNK_PATH.test(url)) reasons.push('sprite-ou-thumb');
   const fromUrl = extractUrlDims(url);
@@ -139,7 +166,7 @@ function validateArtCandidate(cand, kind) {
     ratio = width / height;
     if (ratio < rule.minRatio || ratio > rule.maxRatio) reasons.push('proporcao-errada');
   }
-  return { ok: reasons.length === 0, url, host, width, height, ratio, reasons };
+  return { ok: reasons.length === 0, url, host, trusted, width, height, ratio, reasons };
 }
 // Pontuação p/ ordenar candidatas do mesmo tipo: proporção perto do
 // ideal, tamanho generoso, domínio confiável, palavra-chave no nome do
@@ -199,6 +226,28 @@ function artCompleteness(art) {
     logo: has('logo'), header: has('header'),
     complete: has('cover') && has('icon') && has('hero'),
     any: ART_KINDS.some(has) };
+}
+// Arte comprovada x chute Steam (v0.4.7): a cadeia Steam sem hash pode
+// ser 404 inteira, então presença na lista NÃO é complete nem acerto
+// de cache. Comprovada = URL Steam com hash OU arte daquele tipo vinda
+// de fonte não-Steam (kindSources, registrado no absorb; resultado
+// montado à mão sem kindSources cai p/ a lista geral de fontes).
+function hasProvenArt(result, kind) {
+  if (!result || typeof result !== 'object') return false;
+  const art = result.art || {};
+  const urls = (kind ? art[kind] : art.cover) || [];
+  if (G.hasHashedArtUrl(result.steamKnownArt || {})) return true;
+  if (urls.some(u => /\/steam\/apps\/\d+\/[0-9a-f]{16,}\//i.test(String(u || '')))) {
+    return true;
+  }
+  const perKind = result.kindSources && kind ? result.kindSources[kind] : null;
+  const sources = perKind && perKind.length ? perKind : (result.sources || []);
+  return urls.length > 0 && sources.some(s => s !== 'steam');
+}
+function artResultComplete(result) {
+  return artCompleteness(result && result.art).complete
+    && hasProvenArt(result, 'cover') && hasProvenArt(result, 'icon')
+    && hasProvenArt(result, 'hero');
 }
 
 // ---------- Epic: GraphQL público da loja ----------
@@ -369,6 +418,51 @@ function parseGogEmbed(json, name) {
   return best;
 }
 
+// ---------- Wikipedia/Wikimedia (pública, sem chave) ----------
+// generator=search + pageimages: a imagem da página do jogo costuma ser
+// a capa oficial (não-livre, às vezes só em tamanho pequeno — a régua
+// relaxada de host confiável aceita ~300x450). Título tem que casar com
+// o jogo (sufixo "(video game)" ignorado); sem match, null — página de
+// personagem/trilha não vira capa.
+function wikipediaSearchUrl(name) {
+  const q = encodeURIComponent(`${cleanArtSearchName(name)} video game`);
+  return 'https://en.wikipedia.org/w/api.php?action=query&generator=search'
+    + `&gsrsearch=${q}&gsrnamespace=0&gsrlimit=5`
+    + '&prop=pageimages|info&piprop=original|thumbnail&pithumbsize=800'
+    + '&inprop=url&format=json';
+}
+function parseWikipediaSearch(json, name) {
+  const pages = json && json.query && json.query.pages;
+  if (!pages || typeof pages !== 'object') return null;
+  const list = (Array.isArray(pages) ? pages : Object.values(pages))
+    .filter(p => p && p.title)
+    .sort((a, b) => (a.index || 99) - (b.index || 99));
+  let best = null;
+  for (const page of list) {
+    const title = String(page.title)
+      .replace(/\s*\((?:video game|computer game|game)\)\s*$/i, '').trim();
+    const score = nameMatchScore(name, title);
+    if (score < NAME_MATCH_MIN) continue;
+    const cands = [page.original, page.thumbnail]
+      .filter(img => img && img.source)
+      .map(img => ({ url: img.source, width: Number(img.width) || 0,
+        height: Number(img.height) || 0, title: page.title }));
+    if (!cands.length) continue;
+    const art = emptyArt();
+    // Capa retrato também serve de ícone (régua confiável aceita);
+    // imagem larga vira hero/header em vez de capa cortada.
+    for (const kind of ['cover', 'icon', 'hero', 'header']) {
+      art[kind] = pickArtUrls(cands, kind, name);
+    }
+    if (!artCompleteness(art).any) continue;
+    if (!best || score > best.score) {
+      best = { source: 'wikipedia', score, name: title, title: page.title,
+        pageid: page.pageid || 0, pageUrl: page.fullurl || '', art };
+    }
+  }
+  return best;
+}
+
 // ---------- Imagens na web (último recurso) ----------
 function webArtQueries(name, kind = 'cover') {
   const clean = cleanArtSearchName(name);
@@ -478,25 +572,33 @@ async function callFetchJson(fetchJson, url, opts, timeoutMs) {
 //   steamSearch=true, webKinds}) -> {name, cleanName, appid, sources,
 //   tried, errors, art:{cover:[],icon:[],hero:[],logo:[],header:[]},
 //   complete, fields:{cover,coverCandidates,icon,iconCandidates,...}}
-// Para assim que capa+ícone+hero existem de fonte confiável; web só
-// entra se ainda faltar capa ou ícone depois de Steam/Epic/GOG.
+// Para assim que capa+ícone+hero estão comprovados (hash Steam ou
+// fonte não-Steam); web entra p/ tipo que falta ou só tem chute Steam
+// depois de Steam/Epic/GOG/Wikipedia.
 async function findGameArt(name, opts = {}) {
   const fetchJson = opts.fetchJson;
-  const sources = opts.sources || ['steam', 'epic', 'gog', 'web'];
+  const sources = opts.sources || ['steam', 'epic', 'gog', 'wikipedia', 'web'];
   const cleanName = cleanArtSearchName(name);
   const result = { name: String(name || ''), cleanName, appid: '',
-    sources: [], tried: [], errors: [], art: emptyArt(), complete: false };
+    sources: [], kindSources: { cover: [], icon: [], hero: [], logo: [], header: [] },
+    tried: [], errors: [], art: emptyArt(), complete: false, proven: false };
   const absorb = (source, art) => {
     if (!art || !artCompleteness(art).any) return false;
     result.art = mergeArtCandidates(result.art, art);
     if (!result.sources.includes(source)) result.sources.push(source);
+    for (const kind of ART_KINDS) {
+      if (art[kind] && art[kind].length
+        && !result.kindSources[kind].includes(source)) {
+        result.kindSources[kind].push(source);
+      }
+    }
     return true;
   };
   // Cadeia Steam sem hash é chute de CDN (pode ser 404 em tudo): não
-  // conta como "completo" p/ parar — Epic/GOG/web ainda acrescentam
-  // reserva real atrás dela. Com hash, o retorno é imediato lá em cima.
-  const done = () => artCompleteness(result.art).complete
-    && result.sources.some(src => src !== 'steam');
+  // conta como "completo" p/ parar — Epic/GOG/Wikipedia/web ainda
+  // acrescentam reserva real atrás dela, tipo a tipo. Com hash, o
+  // retorno é imediato lá em cima.
+  const done = () => artResultComplete(result);
   const attempt = async (label, fn) => {
     result.tried.push(label);
     try { return await fn(); } catch (e) {
@@ -599,19 +701,28 @@ async function findGameArt(name, opts = {}) {
     if (gog) { absorb('gog', gog.art); result.gog = gog; }
   }
 
-  // 4) Web: só p/ tipo que ainda falta (capa/ícone primeiro), DDG e
-  // depois Bing por consulta, teto de consultas p/ não martelar.
+  // 4) Wikipedia/Wikimedia: capa oficial da página do jogo, sem chave.
+  if (sources.includes('wikipedia') && fetchJson && !done()) {
+    const wiki = await attempt('wikipedia-search', async () => {
+      const { ok, json } = await callFetchJson(fetchJson, wikipediaSearchUrl(name));
+      return ok ? parseWikipediaSearch(json, name) : null;
+    });
+    if (wiki) { absorb('wikipedia', wiki.art); result.wikipedia = wiki; }
+  }
+
+  // 5) Web: só p/ tipo que falta OU só tem chute Steam (capa, ícone E
+  // hero — placeholder retenta a cada atualização), DDG e depois Bing
+  // por consulta, teto de consultas p/ não martelar.
   if (sources.includes('web') && fetchJson) {
-    const onlySteamGuess = result.sources.length > 0
-      && result.sources.every(src => src === 'steam');
     const missing = (opts.webKinds || ['cover', 'icon', 'hero'])
       .filter(k => !result.art[k] || !result.art[k].length
-        || (onlySteamGuess && (k === 'cover' || k === 'icon')));
+        || !hasProvenArt(result, k));
+    const maxQueries = Math.max(3, missing.length + 1);
     let queries = 0;
     for (const kind of missing) {
-      if (queries >= 3) break;
+      if (queries >= maxQueries) break;
       for (const query of webArtQueries(name, kind)) {
-        if (queries >= 3) break;
+        if (queries >= maxQueries) break;
         queries += 1;
         const ddg = await attempt('web-ddg', async () => {
           const page = await callFetchJson(fetchJson, ddgImagesPageUrl(query));
@@ -621,12 +732,14 @@ async function findGameArt(name, opts = {}) {
             ddgImagesUrl(query, vqd), { headers: { Referer: 'https://duckduckgo.com/' } });
           return ok ? parseDdgImages(json, name, kind) : null;
         });
-        if (ddg && absorb('web-ddg', ddg.art)) break;
+        if (ddg) absorb('web-ddg', ddg.art);
+        if (hasProvenArt(result, kind)) break;
         const bing = await attempt('web-bing', async () => {
           const { ok, text } = await callFetchJson(fetchJson, bingImagesUrl(query));
           return ok ? parseBingImages(text, name, kind) : null;
         });
         if (bing) absorb('web-bing', bing.art);
+        if (hasProvenArt(result, kind)) break;
       }
     }
   }
@@ -646,7 +759,10 @@ function artFields(art) {
   };
 }
 function finishArtResult(result) {
-  result.complete = artCompleteness(result.art).complete;
+  // complete só com capa+ícone+hero comprovados; só chute Steam fica
+  // incompleto p/ o cache retentar na próxima atualização.
+  result.complete = artResultComplete(result);
+  result.proven = hasProvenArt(result);
   result.fields = artFields(result.art);
   return result;
 }
@@ -664,7 +780,9 @@ function artCacheEntryV3(result, now = Date.now()) {
     tinyImage: known.tinyImage || '', headerImage: known.headerImage || '',
     capsuleImage: known.capsuleImage || '',
     capsuleImageV5: known.capsuleImageV5 || '', iconUrl: known.iconUrl || '',
-    art: result.art, complete: Boolean(result.complete), at: now,
+    // Recalcula: resultado só com chute Steam grava complete=false,
+    // mesmo que quem chamou tenha marcado complete pela lista cheia.
+    art: result.art, complete: artResultComplete(result), at: now,
   };
 }
 function artMissEntry(now = Date.now(), ttlMs = ART_MISS_TTL_MS) {
@@ -698,12 +816,14 @@ function applyArtToGame(game, fields, opts = {}) {
 
 module.exports = {
   ART_KINDS, ART_MISS_TTL_MS, ART_HIT_TTL_MS, NAME_MATCH_MIN,
-  cleanArtSearchName, artSearchVariants, slugifyName, nameMatchScore,
+  cleanArtSearchName, artCacheKey, artSearchVariants, slugifyName, nameMatchScore,
   normalizeArtUrl, extractUrlDims, validateArtCandidate, scoreArtCandidate,
   pickArtUrls, emptyArt, mergeArtCandidates, artCompleteness, artFields,
+  hasProvenArt, artResultComplete,
   epicGraphqlSearchRequest, parseEpicGraphqlSearch, epicKeyImagesToArt,
   epicCmsUrls, parseEpicCmsProduct,
   gogCatalogUrl, gogEmbedUrl, parseGogCatalog, parseGogEmbed,
+  wikipediaSearchUrl, parseWikipediaSearch,
   webArtQueries, webCandidateRelevant, extractDdgVqd,
   ddgImagesPageUrl, ddgImagesUrl, parseDdgImages,
   bingImagesUrl, parseBingImages,
