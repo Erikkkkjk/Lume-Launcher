@@ -89,8 +89,6 @@ function classifyHelperProcess(p) {
   for (const [kind, re] of HELPER_PATTERNS) if (re.test(hay)) return kind;
   return null;
 }
-const isHelperProcess = p => classifyHelperProcess(p) !== null;
-
 // Ruído: processo do Windows/loja/app comum que surge depois do clique
 // sem ser o jogo. Nunca confirma sessão sozinho (mas steam.exe e o
 // launcher da Epic como PAI de um processo novo são sinal forte).
@@ -107,11 +105,6 @@ const NOISE_NAMES = new Set([
   'browser_broker.exe', 'smartscreen.exe', 'securityhealthservice.exe',
 ]);
 const STORE_LAUNCHER_NAMES = new Set(['steam.exe', 'epicgameslauncher.exe', 'steamwebhelper.exe']);
-const isNoiseProcess = p => {
-  const n = normalizeProcess(p);
-  return Boolean(n && NOISE_NAMES.has(n.name.toLowerCase()));
-};
-
 // ---------- nomes conhecidos derivados ----------
 function deriveKnownNames({ executable, processName, knownNames, gameName, installLocation } = {}) {
   const out = new Set();
@@ -350,32 +343,6 @@ function detectGameProcess(procs, opts = {}) {
   };
 }
 
-// Compatível com a API antiga: devolve o processo principal ou null.
-// Diferença p/ a v0.4.4: só ajudantes dentro da pasta NÃO bloqueiam mais
-// os outros sinais (era o bug do ZZZ: launcher na pasta, jogo fora dela).
-function matchProcess(procs, opts = {}) {
-  const explicitPid = opts.explicitPid ?? opts.pid;
-  const detection = detectGameProcess(procs, { ...opts, explicitPid });
-  if (detection.process) return detection.process;
-  // PID explícito vivo mas ajudante/ruído: quem chamou apontou p/ ele.
-  if (explicitPid) {
-    const found = normalizeList(procs)
-      .find(p => p.pid === Number(explicitPid) && !isOwnProcess(p.raw));
-    if (found) return found.raw;
-  }
-  return null;
-}
-// Algum processo (mesmo ajudante/anticheat) rodando dentro da pasta?
-function processesUnder(procs, installLocation) {
-  const prefix = dirPrefix(installLocation);
-  if (!prefix) return [];
-  return normalizeList(procs)
-    .filter(p => !isOwnProcess(p.raw) && p.executablePath
-      && normPath(p.executablePath).startsWith(prefix))
-    .map(p => p.raw);
-}
-const anyProcessUnder = (procs, installLocation) => processesUnder(procs, installLocation).length > 0;
-
 // Reserva sem caminho: `tasklist /fo csv /nh`.
 function parseTasklistCsv(text) {
   const out = [];
@@ -451,42 +418,6 @@ function parseProcessListOutput(text) {
   }
   return { processes: [], foregroundPid: null, known: false };
 }
-function parseForegroundPid(text) {
-  const n = Number(String(text || '').trim());
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
-
-// ---------- tracker antigo (compatível) ----------
-// Estados: waiting, running, ended, notfound. known=false (listagem
-// falhou/vazia) não conta como ausência.
-function createTracker({ startedAt, notFoundMs = 180000, missMs = 6000 } = {}) {
-  let foundAt = null, missSince = null, misses = 0, done = false, state = 'waiting';
-  return {
-    get foundAt() { return foundAt; },
-    get state() { return state; },
-    update(now, found, known = true) {
-      if (done) { state = state === 'notfound' ? 'notfound' : 'ended'; return state; }
-      if (found) {
-        if (!foundAt) foundAt = now;
-        missSince = null; misses = 0;
-        state = 'running';
-        return state;
-      }
-      if (!known) { state = foundAt ? 'running' : 'waiting'; return state; }
-      if (!foundAt) {
-        if (now - startedAt > notFoundMs) { done = true; state = 'notfound'; return state; }
-        state = 'waiting';
-        return state;
-      }
-      if (!missSince) missSince = now;
-      misses += 1;
-      if (misses >= 3 || now - missSince >= missMs) { done = true; state = 'ended'; return state; }
-      state = 'running';
-      return state;
-    },
-  };
-}
-
 // ---------- controlador de sessão (v0.4.5) ----------
 // Junta detecção + contagem + gravação incremental + troca de PID.
 // Regras:
@@ -777,23 +708,16 @@ function describeSessionState(result) {
 }
 
 module.exports = {
-  matchProcess,
   detectGameProcess,
-  anyProcessUnder,
-  processesUnder,
   isOwnProcess,
-  isHelperProcess,
   classifyHelperProcess,
-  isNoiseProcess,
   deriveKnownNames,
   snapshotPids,
   parseTasklistCsv,
   buildProcessListScript,
   buildProcessListCommand,
   parseProcessListOutput,
-  parseForegroundPid,
   normalizeProcess,
-  createTracker,
   createSessionController,
   describeSessionState,
   SIGNAL_LABELS,
