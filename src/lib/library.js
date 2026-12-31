@@ -88,5 +88,23 @@ function visibleGames(games, { tab = 'recent', source = 'all', query = '' } = {}
   if (source && source !== 'all') list = list.filter(g => g.source === source);
   return { games: list, recentFallback };
 }
+// Comportamento (item 10): padrões e validação num lugar só. Sem base,
+// normaliza o que veio do disco (minimizar só desliga com false
+// explícito); com base (salvar pela tela), só booleanos sobrescrevem e
+// chave desconhecida é ignorada — nada técnico vaza p/ o disco.
+const SETTINGS_DEFAULTS = { minimizeOnLaunch: true, closeToTray: false, openAtLogin: false };
+function normalizeSettings(input, base = null) {
+  const s = input && typeof input === 'object' ? input : {};
+  if (base) {
+    const next = { ...SETTINGS_DEFAULTS, ...base };
+    for (const k of Object.keys(SETTINGS_DEFAULTS)) {
+      if (typeof s[k] === 'boolean') next[k] = s[k];
+    }
+    return next;
+  }
+  return { minimizeOnLaunch: s.minimizeOnLaunch !== false,
+    closeToTray: Boolean(s.closeToTray), openAtLogin: Boolean(s.openAtLogin) };
+}
 module.exports = { SOURCE_ORDER, SOURCE_NAMES, availableSources, lastPlayedAt,
-  recentGames, visibleGames, isConfirmedDlc, groupDlcs };
+  recentGames, visibleGames, isConfirmedDlc, groupDlcs,
+  SETTINGS_DEFAULTS, normalizeSettings };
