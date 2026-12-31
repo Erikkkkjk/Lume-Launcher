@@ -6,29 +6,11 @@ const A = require('../src/lib/accounts');
 const fx = n => fs.readFileSync(path.join(__dirname, 'fixtures', n), 'utf8');
 const fxj = n => JSON.parse(fx(n));
 
-test('loginusers.vdf: SteamID, persona e mais recente', () => {
-  const users = A.parseLoginUsers(fx('loginusers.vdf'));
-  assert.equal(users.length, 2);
-  const main = users.find(u => u.mostRecent);
-  assert.equal(main.steamId, '76561198000000001');
-  assert.equal(main.personaName, 'Erik');
-  assert.deepEqual(A.parseLoginUsers('lixo'), []);
-});
-test('OpenID: URL de login e retorno com claimed_id', () => {
-  assert.match(A.steamOpenIdUrl(), /steamcommunity\.com\/openid\/login/);
-  const ret = A.parseOpenIdReturn(
-    'http://localhost/lume-steam-auth?openid.mode=id_res&openid.claimed_id='
-    + encodeURIComponent('https://steamcommunity.com/openid/id/76561198000000001'));
-  assert.equal(ret.steamId, '76561198000000001');
-  assert.equal(A.parseOpenIdReturn('http://localhost/outro?openid.claimed_id=x'), null);
-});
-test('GetOwnedGames: jogos da conta, horas e ferramenta fora', () => {
-  const games = A.parseOwnedGames(fxj('owned-games.json'));
-  assert.deepEqual(games.map(g => g.name), ['Counter-Strike 2', 'ELDEN RING']);
-  assert.equal(games[0].installed, false);
-  assert.equal(games[0].accountPlaytimeMinutes, 12345);
-  assert.match(games[1].cover, /1245620\/library_600x900\.jpg/);
-  assert.deepEqual(A.parseOwnedGames({ response: {} }), []);
+test('Steam: login na página oficial e retorno reconhecido', () => {
+  // Sem OpenID/chave: a janela oficial loga e o main só reconhece (e
+  // barra) o retorno p/ localhost; a sessão da Community é o que vale.
+  assert.match(A.steamCommunityLoginUrl(), /steamcommunity\.com\/login/);
+  assert.equal(A.STEAM_RETURN, 'http://localhost/lume-steam-auth');
 });
 test('Epic: URL de login, código do JSON e token', () => {
   assert.match(A.epicLoginUrl(), /epicgames\.com\/id\/login\?redirectUrl=/);
@@ -84,14 +66,15 @@ test('steamAccountGames: monta sem chave, ferramenta fora, sem-nome provisório'
   // 228980 = ferramenta fora; 1145360 sem nome entra já com nome
   // provisório honesto (não some p/ reaparecer no próximo sync).
   assert.deepEqual(games.map(g => g.name),
-    ['Counter-Strike 2', 'ELDEN RING [Edição "Especial"]', 'Jogo Steam 1145360']);
-  assert.equal(games[0].id, 'steam:730');
-  assert.equal(games[0].accountKey, 'steam:730');
-  assert.equal(games[0].installed, false);
-  assert.equal(games[0].launchUri, 'steam://rungameid/730');
-  assert.equal(games[0].accountPlaytimeMinutes, 12345);
-  assert.equal(games[0].achievementsUnlocked, 12);
-  assert.match(games[0].cover, /730\/library_600x900\.jpg/);
+    ['Buscando nome…', 'Counter-Strike 2', 'ELDEN RING [Edição "Especial"]']);
+  const cs2 = games.find(g => g.appid === '730');
+  assert.equal(cs2.id, 'steam:730');
+  assert.equal(cs2.accountKey, 'steam:730');
+  assert.equal(cs2.installed, false);
+  assert.equal(cs2.launchUri, 'steam://rungameid/730');
+  assert.equal(cs2.accountPlaytimeMinutes, 12345);
+  assert.equal(cs2.achievementsUnlocked, 12);
+  assert.match(cs2.cover, /730\/library_600x900\.jpg/);
   const provisorio = games.find(g => g.appid === '1145360');
   assert.equal(provisorio.namePending, true);
   assert.equal(provisorio.typePending, true);
@@ -186,7 +169,8 @@ test('Steam sync repetido não duplica, não cresce e remoção some', () => {
   const sync1 = A.steamAccountGames(fxSync.appids, fxSync.metaParcial);
   assert.deepEqual(sync1.map(g => g.accountKey).sort(),
     ['steam:1145360', 'steam:1245620', 'steam:730', 'steam:999001']);
-  assert.equal(sync1.find(g => g.appid === '1145360').name, 'Jogo Steam 1145360');
+  assert.equal(sync1.find(g => g.appid === '1145360').name, 'Buscando nome…');
+  assert.equal(sync1.find(g => g.appid === '1145360').namePending, true);
   const first = A.replaceAccountGames([], sync1);
   assert.equal(first.total, 4);
   // Repetir o MESMO sync: conjunto idêntico, nada adicionado/removido.
@@ -213,9 +197,6 @@ test('Steam sync repetido não duplica, não cresce e remoção some', () => {
   assert.equal(shrunk.total, 3);
   assert.deepEqual(shrunk.removed, ['steam:1245620']);
   assert.ok(!shrunk.games.some(g => g.appid === '1245620'));
-  // diff puro concorda.
-  assert.deepEqual(A.diffAccountGames(completed.games, sync3).removed,
-    ['steam:1245620']);
 });
 test('planSteamMetadata: lotes até completar, failedAt não trava a fila', () => {
   const fxSync = fxj('steam-sync.json');
