@@ -1,8 +1,8 @@
 {
-  "version": "0.4.8",
-  "notes": "Interface mais bonita e adaptada a qualquer resolução, sem emojis (só texto); Resumo da última sessão com FPS, tempo e conquistas da sessão; conquistas estilo Steam/Hydra com ícones das feitas e não feitas; varredura de pastas na árvore inteira em busca dos executáveis; Epic sincronizando a biblioteca (paginação completa e token renovado sem apagar a sessão); Steam sincronizando tudo de uma vez, sem duplicar, automática ao abrir e a cada 30 minutos. Ícone novo de estrela diamante mística: rode o instalador uma vez para o ícone do app/atalhos trocar (o resto chega por esta atualização).",
+  "version": "0.5.0",
+  "notes": "Visual novo com barra lateral, busca no topo e cor acompanhando o jogo; Continuar jogando só com o último jogo; fechar encerra tudo e reabre normalmente; nomes de jogos sempre reais; biblioteca sem lag; Epic sincronizando; overlay abre junto com o jogo e fecha com ele (F9 alterna); permissão de FPS explicada com botão; minimizar ao abrir jogo, fechar para a bandeja ou por completo e abrir com o Windows nas configurações. Pesquisa em catálogo, marcar como obtido e promoções (estilo GOG Galaxy) vêm na v0.5.1.",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "29e5a47b8eb93fb668e1cbd359dab4798573aab5f9525210eb5c18078e4a9277",
+  "sha256": "3b8eb4bb93c13eef0977a8dd856e7cc7eede67329897aeaf39777930da5df4f3",
   "encoding": "gzip",
   "minVersion": "0.4.1"
 }
