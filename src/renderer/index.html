@@ -6,54 +6,84 @@
 <title>Lume Launcher</title>
 <link rel="stylesheet" href="styles.css">
 </head>
-<body>
+<body data-tab="recent">
 <div id="bgA" class="bgLayer"></div><div id="bgB" class="bgLayer"></div><div id="bgShade"></div>
-<header>
-  <nav id="tabs" aria-label="Seções">
-    <span id="tabPill" aria-hidden="true"></span>
-    <button data-tab="recent" class="active">Recentes</button>
-    <button data-tab="library">Biblioteca</button>
-    <button data-tab="favorite">Favoritos</button>
-  </nav>
-  <div class="headerActions">
-    <input id="search" type="search" placeholder="Buscar jogo…" aria-label="Buscar jogo">
-    <button id="addBtn" title="Adicionar jogo de fora das lojas pelo executável">+ Jogo</button>
-    <button id="settingsBtn" aria-label="Configurações" title="Configurações"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 7h9m4 0h3M4 12h3m4 0h9M4 17h11m4 0h1"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="12" r="2.2"/><circle cx="17" cy="17" r="2.2"/></svg></button>
+
+<!-- Barra lateral estilo referência: só seções que existem de verdade.
+     Configurações embaixo, como na referência. -->
+<aside id="sidebar">
+  <div class="brand">
+    <svg class="brandStar" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 1.8 14.6 9.4 22.2 12 14.6 14.6 12 22.2 9.4 14.6 1.8 12 9.4 9.4Z" fill="currentColor"/></svg>
+    <span>Lume</span>
   </div>
+  <nav id="tabs" aria-label="Seções">
+    <button data-tab="recent" class="active"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>Recentes</button>
+    <button data-tab="library"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="4.5" height="16" rx="1"/><rect x="9.5" y="4" width="4.5" height="16" rx="1"/><path d="m15.8 5.2 4.3 1.2-3.9 14.8-4.3-1.2"/></svg>Biblioteca</button>
+    <button data-tab="favorite"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.6 2.5 5.2 5.7.7-4.2 3.9 1.1 5.6L12 16.3 6.9 19l1.1-5.6L3.8 9.5l5.7-.7L12 3.6Z"/></svg>Favoritos</button>
+    <button data-tab="achievements"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v5a5 5 0 0 1-10 0V4Z"/><path d="M7 5H4.5a2.5 2.5 0 0 0 2.6 4.9M17 5h2.5a2.5 2.5 0 0 1-2.6 4.9M12 14v3m-3.5 3h7M9.5 20l.7-3h3.6l.7 3"/></svg>Conquistas</button>
+  </nav>
+  <div class="sideSpacer"></div>
+  <button id="settingsBtn" class="sideBtn"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9m4 0h3M4 12h3m4 0h9M4 17h11m4 0h1"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="12" r="2.2"/><circle cx="17" cy="17" r="2.2"/></svg>Configurações</button>
+</aside>
+
+<div id="content">
+<header>
+  <div class="searchWrap">
+    <svg class="ico searchIco" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.6-4.6"/></svg>
+    <input id="search" type="search" placeholder="Pesquisar jogos…" aria-label="Pesquisar jogos">
+  </div>
+  <span class="spacer"></span>
+  <button id="addBtn" title="Adicionar jogo de fora das lojas pelo executável">+ Jogo</button>
 </header>
 <div id="updateBanner" hidden>
   <span id="updateBannerText"></span>
   <button id="updateInstallBtn" class="primary" hidden>Atualizar e reiniciar</button>
   <button id="updateDismissBtn" aria-label="Dispensar aviso de atualização">×</button>
 </div>
-<nav id="filters" aria-label="Filtrar por biblioteca"></nav>
 
-<!-- Home / Recentes (estilo PS5): fileira no topo, hero nítido de fundo,
-     título grande embaixo e painel de detalhes só aqui. -->
+<!-- Recentes: fileira no topo, banner nítido de fundo, título grande
+     embaixo e painel de detalhes só aqui. -->
 <main id="homeView">
   <section id="homeMain">
     <div id="row" role="listbox" aria-label="Jogos recentes"></div>
     <p id="recentNotice" class="notice" hidden>Ainda sem sessões por aqui — mostrando sua biblioteca. Jogue pelo launcher e os recentes aparecem nesta tela.</p>
-    <div id="bottomStack">
-      <div id="heroInfo"></div>
-    </div>
+    <div id="bottomStack"><div id="heroInfo"></div></div>
   </section>
   <aside id="detail"></aside>
 </main>
 
-<!-- Biblioteca / Favoritos: grade de capas em tela cheia, sem painel e
-     sem barra inferior. Clique abre a página do jogo; botão direito
-     abre opções (incl. jogar/instalar direto). -->
+<!-- Biblioteca / Favoritos: "Continuar jogando" (só o último jogado),
+     filtros por fonte, só instalados, ordenação e grade de capas.
+     Clique abre a página do jogo; botão direito abre opções. -->
 <main id="gridView" hidden>
+  <section id="continueCard" hidden></section>
   <div id="gridToolbar">
     <span id="gridCount"></span>
+    <nav id="filters" aria-label="Filtrar por fonte"></nav>
+    <label class="switchWrap" title="Mostrar só jogos instalados neste PC">
+      <span class="switch"><input type="checkbox" id="installedOnly"><span class="track"></span></span>
+      Instalado
+    </label>
+    <label class="sortWrap">Ordenar
+      <select id="sortSelect" aria-label="Ordenar biblioteca">
+        <option value="name">Nome</option>
+        <option value="recent">Recentes</option>
+        <option value="hours">Horas jogadas</option>
+      </select>
+    </label>
     <span id="syncNotice" class="notice syncNotice" hidden>Sincronizando sua conta… os jogos dela aparecem aqui assim que chegarem.</span>
     <span class="spacer"></span>
-    <span class="muted small toolbarHint">Clique abre o jogo · botão direito abre opções</span>
     <button id="addFolderBtn" title="Adicionar uma pasta de jogos para o launcher varrer sempre (ex.: a pasta dos jogos do Hydra)">+ Pasta de jogos</button>
-    <button id="rescanBtn" class="primary" title="Procurar jogos instalados e sincronizar suas contas"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 3.8V8h-4.2"/></svg> Atualizar</button>
+    <button id="rescanBtn" class="primary" title="Procurar jogos instalados e sincronizar suas contas"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 3.8V8h-4.2"/></svg> Atualizar</button>
   </div>
   <div id="grid" role="listbox" aria-label="Biblioteca de jogos"></div>
+</main>
+
+<!-- Conquistas: resumo real por jogo; clique abre a página do jogo. -->
+<main id="achView" hidden>
+  <h2 class="viewTitle">Conquistas</h2>
+  <p id="achSummary" class="muted"></p>
+  <div id="achList"></div>
 </main>
 
 <div id="empty" hidden>
@@ -61,17 +91,34 @@
   <p>Confira se Steam/Epic estão instalados neste PC e clique em Atualizar na Biblioteca, ou adicione um jogo de fora das lojas pelo executável. Você também pode conectar suas contas nas configurações.</p>
 </div>
 
-<!-- Página do jogo (clique esquerdo / Enter num jogo): banner grande de
-     fundo, logo/nome, jogar ou instalar, favoritar, horas, resumo da
+<!-- Página do jogo: banner grande, jogar/instalar, horas, resumo da
      última sessão, conquistas completas e DLCs. Esc ou Voltar retorna. -->
 <main id="gamePage" hidden>
   <div id="gamePageBody"></div>
 </main>
+</div><!-- /content -->
 
 <div id="settingsModal" class="modal" hidden>
   <div class="modalCard" role="dialog" aria-label="Configurações">
     <h2>Configurações</h2>
 
+    <h3 class="setTitle">Comportamento</h3>
+    <div class="setRow">
+      <div class="setText"><strong>Minimizar ao abrir um jogo</strong>
+        <span class="muted small">O launcher sai da frente quando o jogo abre.</span></div>
+      <label class="switch"><input type="checkbox" id="setMinimizeOnLaunch"><span class="track"></span></label>
+    </div>
+    <div class="setRow">
+      <div class="setText"><strong>Fechar para a bandeja</strong>
+        <span class="muted small">Fechar a janela mantém o launcher na bandeja do Windows, em vez de encerrar.</span></div>
+      <label class="switch"><input type="checkbox" id="setCloseToTray"><span class="track"></span></label>
+    </div>
+    <div class="setRow">
+      <div class="setText"><strong>Abrir junto com o Windows</strong>
+        <span class="muted small">O launcher inicia sozinho quando você entra no Windows.</span></div>
+      <label class="switch"><input type="checkbox" id="setOpenAtLogin"><span class="track"></span></label>
+    </div>
+    <hr>
     <h3 class="setTitle">Contas</h3>
     <p class="muted small">Conecte para ver sua biblioteca inteira (inclusive jogos não instalados), horas da conta e conquistas. É só clicar em Conectar e fazer login na <strong>página oficial</strong> da Steam ou da Epic — <strong>nunca informe sua senha no launcher</strong> e nenhum campo técnico por aqui.</p>
     <div id="steamAccount" class="accountCard"></div>
@@ -97,7 +144,6 @@
   </div>
 </div>
 
-<!-- Confirmação no estilo do app (instalar / remover) -->
 <div id="confirmModal" class="modal" hidden>
   <div class="modalCard confirmCard" role="alertdialog" aria-labelledby="confirmTitle" aria-describedby="confirmText">
     <div class="confirmBody">
@@ -115,9 +161,7 @@
   </div>
 </div>
 
-<!-- Menu de contexto próprio (botão direito num jogo) -->
 <div id="ctxMenu" role="menu" hidden></div>
-
 <div id="achToast" hidden></div>
 <div id="toast" hidden></div>
 <script src="app.js"></script>
