@@ -17,7 +17,6 @@
   </nav>
   <div class="headerActions">
     <input id="search" type="search" placeholder="Buscar jogo…" aria-label="Buscar jogo">
-    <button id="overlayBtn" title="Mostrar/ocultar overlay (F9)">Overlay F9</button>
     <button id="addBtn" title="Adicionar jogo de fora das lojas pelo executável">+ Jogo</button>
     <button id="settingsBtn" aria-label="Configurações">⚙</button>
   </div>
@@ -36,7 +35,6 @@
     <div id="row" role="listbox" aria-label="Jogos recentes"></div>
     <p id="recentNotice" class="notice" hidden>Ainda sem sessões por aqui — mostrando sua biblioteca. Jogue pelo launcher e os recentes aparecem nesta tela.</p>
     <div id="bottomStack">
-      <div id="continueBox" hidden></div>
       <div id="heroInfo"></div>
     </div>
   </section>
@@ -44,13 +42,14 @@
 </main>
 
 <!-- Biblioteca / Favoritos: grade de capas em tela cheia, sem painel e
-     sem barra inferior. Clique joga/instala; botão direito abre opções. -->
+     sem barra inferior. Clique abre a página do jogo; botão direito
+     abre opções (incl. jogar/instalar direto). -->
 <main id="gridView" hidden>
   <div id="gridToolbar">
     <span id="gridCount"></span>
     <span id="syncNotice" class="notice syncNotice" hidden>Sincronizando sua conta… os jogos dela aparecem aqui assim que chegarem.</span>
     <span class="spacer"></span>
-    <span class="muted small toolbarHint">Clique joga/instala · botão direito abre opções</span>
+    <span class="muted small toolbarHint">Clique abre o jogo · botão direito abre opções</span>
     <button id="rescanBtn" class="primary" title="Procurar jogos instalados e sincronizar suas contas">↻ Atualizar</button>
   </div>
   <div id="grid" role="listbox" aria-label="Biblioteca de jogos"></div>
@@ -60,7 +59,13 @@
   <h2>Nenhum jogo encontrado</h2>
   <p>Confira se Steam/Epic estão instalados neste PC e clique em Atualizar na Biblioteca, ou adicione um jogo de fora das lojas pelo executável. Você também pode conectar suas contas nas configurações ⚙.</p>
 </div>
-<footer>Setas navegam · Enter joga/instala · F favorito · botão direito abre opções · F9 overlay de FPS · dados só neste PC</footer>
+
+<!-- Página do jogo (clique esquerdo / Enter num jogo): banner grande de
+     fundo, logo/nome, jogar ou instalar, favoritar, horas, FPS da
+     última sessão, conquistas completas e DLCs. Esc ou Voltar retorna. -->
+<main id="gamePage" hidden>
+  <div id="gamePageBody"></div>
+</main>
 
 <div id="settingsModal" class="modal" hidden>
   <div class="modalCard" role="dialog" aria-label="Configurações">
@@ -99,13 +104,6 @@
       <button id="confirmCancelBtn">Cancelar</button>
       <button id="confirmOkBtn" class="primary"></button>
     </div>
-  </div>
-</div>
-
-<!-- Afazeres e detalhes de um jogo (Biblioteca/Favoritos/Recentes) -->
-<div id="gameModal" class="modal" hidden>
-  <div class="modalCard gameCard" role="dialog" aria-label="Detalhes do jogo">
-    <div id="gameModalBody"></div>
   </div>
 </div>
 
