@@ -77,22 +77,56 @@ VIAddVersionKey "LegalCopyright" "${PUBLISHER}"
 !insertmacro MUI_LANGUAGE "PortugueseBR"
 !insertmacro MUI_LANGUAGE "English"
 
-Function .onInit
-  ; Se o launcher estiver aberto, os arquivos ficam travados: pede para
-  ; fechar antes de instalar por cima.
+; Fecha o launcher (e ajudantes órfãos) antes de sobrescrever arquivos.
+; Antes, o instalador só pedia p/ fechar na mão e, se algum processo
+; ficasse vivo (overlay/F9/PresentMon órfãos, app escondido na tray),
+; a instalação morria com o erro cru "Erro ao abrir o arquivo para
+; gravação". Agora: avisa, encerra a árvore do processo com taskkill
+; /T (leva os ajudantes junto) e confere até a janela sumir. Em modo
+; silencioso (/S), encerra sem perguntar. PresentMon.exe órfão também
+; é encerrado: é o ajudante que o próprio launcher lança e ele trava
+; o arquivo em resources\presentmon.
+!macro CloseLauncher UN
+Function ${UN}CloseLauncher
   FindWindow $0 "" "${APP_NAME}"
   ${If} $0 <> 0
+    IfSilent killIt
     MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION \
-      "O ${APP_NAME} está aberto. Feche o launcher e clique em OK para continuar a instalação, ou Cancelar para sair." \
-      IDOK checkAgain
+      "O ${APP_NAME} está aberto. Clique em OK para fechar o launcher e continuar, ou Cancelar para sair." \
+      IDOK killIt
     Abort
-    checkAgain:
+    killIt:
+  ${EndIf}
+  ; Mesmo sem janela (tray/processo preso), tenta encerrar pelo nome.
+  nsExec::ExecToLog 'taskkill /IM "${APP_EXE}" /T /F'
+  Pop $1
+  nsExec::ExecToLog 'taskkill /IM "PresentMon.exe" /F'
+  Pop $1
+  ; Espera a janela/processo liberar os arquivos (até ~5s).
+  StrCpy $2 0
+  waitLoop:
     FindWindow $0 "" "${APP_NAME}"
-    ${If} $0 <> 0
-      MessageBox MB_OK|MB_ICONSTOP "O ${APP_NAME} continua aberto. Feche o launcher e rode o instalador de novo."
+    ${If} $0 == 0
+      Goto done
+    ${EndIf}
+    IntOp $2 $2 + 1
+    ${If} $2 > 10
+      IfSilent giveUp
+      MessageBox MB_OK|MB_ICONSTOP "Não consegui fechar o ${APP_NAME}. Feche o launcher (inclusive o ícone perto do relógio) e rode o instalador de novo."
+      giveUp:
       Abort
     ${EndIf}
-  ${EndIf}
+    Sleep 500
+    Goto waitLoop
+  done:
+  Sleep 300
+FunctionEnd
+!macroend
+!insertmacro CloseLauncher ""
+!insertmacro CloseLauncher "un."
+
+Function .onInit
+  Call CloseLauncher
 FunctionEnd
 
 Section "Instalar" SecInstall
@@ -125,19 +159,7 @@ Section "Instalar" SecInstall
 SectionEnd
 
 Function un.onInit
-  FindWindow $0 "" "${APP_NAME}"
-  ${If} $0 <> 0
-    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION \
-      "O ${APP_NAME} está aberto. Feche o launcher e clique em OK para continuar a desinstalação, ou Cancelar para sair." \
-      IDOK checkAgain
-    Abort
-    checkAgain:
-    FindWindow $0 "" "${APP_NAME}"
-    ${If} $0 <> 0
-      MessageBox MB_OK|MB_ICONSTOP "O ${APP_NAME} continua aberto. Feche o launcher e desinstale de novo."
-      Abort
-    ${EndIf}
-  ${EndIf}
+  Call un.CloseLauncher
 FunctionEnd
 
 Section "Uninstall"
