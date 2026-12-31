@@ -121,11 +121,15 @@ function mergeArtCacheEntry(prev, next, now = Date.now()) {
   if (!next) return prev;
   const out = { ...prev, ...next, at: now };
   for (const f of ['name', 'tinyImage', 'headerImage', 'capsuleImage',
-    'capsuleImageV5', 'iconUrl']) {
+    'capsuleImageV5', 'iconUrl', 'source', 'sources', 'art']) {
     if (!out[f] && prev[f]) out[f] = prev[f];
   }
-  out.complete = hasHashedArtUrl(out);
-  delete out.missAt; delete out.staleAt; delete out.retryArt;
+  out.v = Math.max(prev.v || 2, next.v || 2);
+  // v3 (multi-fonte, lib/art.js): complete = capa+ícone+hero guardados;
+  // v2 continua sendo "tem URL Steam com hash".
+  out.complete = next.complete != null ? Boolean(next.complete)
+    : (hasArtUrls(out) ? Boolean(prev.complete) : hasHashedArtUrl(out));
+  delete out.missAt; delete out.missExpiresAt; delete out.staleAt; delete out.retryArt;
   return out;
 }
 // Estado do cache de arte — o coração do bug "ZZZ sem capa" (v0.4.4):
@@ -136,12 +140,40 @@ function mergeArtCacheEntry(prev, next, now = Date.now()) {
 // com teto de tentativas por sessão (createArtRetryTracker). Acerto
 // completo (com hash) vale por 30 dias.
 const ART_CACHE_TTL_MS = 30 * 24 * 3600 * 1000;
+// v3 (lib/art.js, multi-fonte): entry.art = {cover:[],icon:[],hero:[],
+// logo:[],header:[]} com as URLs que funcionaram, mesmo sem appid Steam
+// (jogo só na Epic/GOG/web). Acerto v3 com capa vale pelo mesmo TTL de
+// 30 dias; sem capa é incompleto e retenta. Falha v3 traz missExpiresAt
+// curto (6h) — antes disso não martela as fontes de novo; falha antiga
+// sem expiração continua retentando a cada atualização (v0.4.5).
+function hasArtUrls(entry, kind) {
+  const art = entry && entry.art;
+  if (!art || typeof art !== 'object') return false;
+  if (kind) return Array.isArray(art[kind]) && art[kind].length > 0;
+  return ['cover', 'icon', 'hero', 'logo', 'header']
+    .some(k => Array.isArray(art[k]) && art[k].length > 0);
+}
 function artCacheState(entry, now = Date.now(), opts = {}) {
   const ttl = opts.ttlMs || ART_CACHE_TTL_MS;
   if (!entry || typeof entry !== 'object') {
     return { status: 'none', shouldRetry: true, reason: 'sem-cache' };
   }
+  if (hasArtUrls(entry)) {
+    if (entry.retryArt || entry.staleAt) {
+      return { status: 'stale', shouldRetry: true, reason: 'marcado-para-retry' };
+    }
+    if (entry.at && now - entry.at > ttl) {
+      return { status: 'stale', shouldRetry: true, reason: 'cache-vencido' };
+    }
+    if (!hasArtUrls(entry, 'cover')) {
+      return { status: 'incomplete', shouldRetry: true, reason: 'sem-capa' };
+    }
+    return { status: 'hit', shouldRetry: false, reason: 'arte-multi-fonte' };
+  }
   if (entry.missAt && !/^\d+$/.test(String(entry.appid || ''))) {
+    if (entry.missExpiresAt && now < entry.missExpiresAt && !opts.force) {
+      return { status: 'miss', shouldRetry: false, reason: 'falha-recente' };
+    }
     return { status: 'miss', shouldRetry: true, reason: 'falha-anterior-invalidada' };
   }
   if (!/^\d+$/.test(String(entry.appid || ''))) {
@@ -169,7 +201,11 @@ function invalidateFailedArtCache(cache, now = Date.now()) {
   const out = {}, invalidated = [];
   for (const [key, entry] of Object.entries(cache || {})) {
     const st = artCacheState(entry, now);
-    if (st.status === 'miss' || st.status === 'none') { invalidated.push(key); continue; }
+    // Falha v3 ainda dentro da expiração curta fica (não martela fonte);
+    // o resto do miss/none some p/ retentar nesta atualização.
+    if ((st.status === 'miss' && st.shouldRetry) || st.status === 'none') {
+      invalidated.push(key); continue;
+    }
     if (st.shouldRetry) {
       out[key] = { ...entry, retryArt: true, staleAt: now };
       invalidated.push(key);
@@ -402,7 +438,7 @@ function scanEpic(env = process.env, registryValues = {}, fsImpl = fs) {
 }
 module.exports = {
   steamCoverUrls, steamArtCandidates, steamAssetUrls, steamAssetSiblingUrl,
-  artCacheEntry, mergeArtCacheEntry, hasHashedArtUrl, artCacheState,
+  artCacheEntry, mergeArtCacheEntry, hasHashedArtUrl, hasArtUrls, artCacheState,
   steamArtNeedsRetry, invalidateFailedArtCache, createArtRetryTracker,
   ART_CACHE_TTL_MS, parseSteamAppDetails,
   steamArtFromCache, steamArtFromSearchMatch, parseLibraryFolders, parseAppManifest, scanSteamLibrary,
