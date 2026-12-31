@@ -1,49 +1,66 @@
 *{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden}
-body{font-family:"Segoe UI",system-ui,sans-serif;color:#f4f6ff;background:#070812;
-  display:flex;flex-direction:column;height:100vh;height:100dvh;
+/* Tom da janela acompanha o jogo em destaque (JS define --tone/--tone2
+   a partir da arte ou de um fallback determinístico). @property permite
+   transição suave da cor; sem suporte, a troca é instantânea. */
+@property --tone{syntax:"<color>";inherits:true;initial-value:#141736}
+@property --tone2{syntax:"<color>";inherits:true;initial-value:#0a0c22}
+html{--tone:#141736;--tone2:#0a0c22;transition:--tone .9s ease,--tone2 .9s ease}
+body{font-family:"Segoe UI",system-ui,sans-serif;color:#f4f6ff;
+  background:radial-gradient(130% 100% at 82% 0%,var(--tone) 0%,var(--tone2) 62%,#06071a 100%);
+  display:flex;height:100vh;height:100dvh;
   font-size:clamp(14px,.4vw + 9px,20px)}
-/* Escala fluida: tudo deriva da janela (clamp com vw/vh), de janela
-   pequena (1024x640) a ultrawide/4K, sem salto entre tamanhos. */
+/* Escala fluida: tudo deriva da janela (clamp com vw/vh), de 1024x640
+   a ultrawide/4K, sem salto entre tamanhos. */
 :root{--spring:cubic-bezier(.16,1,.3,1);--ease:cubic-bezier(.22,.9,.26,1);
-  --pad-x:clamp(14px,3vw,60px);
-  --header-h:clamp(56px,8.5vh,80px);
-  --filters-h:clamp(36px,5.5vh,48px);
+  --pad-x:clamp(14px,2.4vw,52px);
+  --side-w:clamp(198px,16vw,268px);
+  --header-h:clamp(54px,8vh,76px);
   --tile:clamp(62px,min(6.4vw,12.5vh),124px);
   --tile-near2:clamp(66px,min(6.85vw,13.4vh),133px);
   --tile-near:clamp(74px,min(7.6vw,14.9vh),148px);
   --tile-sel:clamp(107px,min(11vw,21.5vh),214px);
   --row-h:calc(var(--tile-sel) + clamp(22px,3.5vh,42px));
-  --panel-w:clamp(302px,25vw,480px);
-  --card-min:clamp(146px,11.5vw,272px)}
-/* Hero NÍTIDO em tela cheia (sem blur), dois layers p/ crossfade */
+  --panel-w:clamp(290px,24vw,470px);
+  --card-min:clamp(138px,10.5vw,258px)}
+/* Banner NÍTIDO (sem blur), dois layers p/ crossfade. Nos Recentes e na
+   página do jogo ele domina; nas outras seções recua e o tom da janela
+   (cor do jogo em destaque) vira o fundo, como na referência. */
 .bgLayer{position:fixed;inset:-24px;background-size:cover;background-position:center 22%;opacity:0;z-index:0;
   transition:opacity .75s ease;will-change:opacity}
 .bgLayer.on{opacity:.92}
+body[data-tab="library"] .bgLayer.on,body[data-tab="favorite"] .bgLayer.on,
+body[data-tab="achievements"] .bgLayer.on{opacity:.34}
 #bgShade{position:fixed;inset:0;z-index:0;background:
   radial-gradient(120% 90% at 78% 8%,transparent 55%,rgba(5,6,18,.45) 100%),
   linear-gradient(90deg,rgba(5,6,18,.84) 0%,rgba(5,6,18,.36) 46%,rgba(5,6,18,.16) 70%),
   linear-gradient(180deg,rgba(5,6,18,.55),transparent 30%,transparent 52%,rgba(5,6,18,.93) 100%)}
-header,nav,main,#empty{position:relative;z-index:1}
-header{flex:0 0 auto;height:var(--header-h);display:flex;justify-content:space-between;align-items:center;gap:14px;padding:10px var(--pad-x) 6px;flex-wrap:nowrap;min-width:0}
-/* Abas com pílula que desliza */
-#tabs{position:relative;display:flex;gap:6px;align-items:center;padding:4px;min-width:0}
-#tabPill{position:absolute;top:4px;left:0;height:calc(100% - 8px);width:0;border-radius:999px;
-  background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);
-  box-shadow:0 8px 24px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.35);overflow:hidden;
-  transition:transform .5s var(--spring),width .5s var(--spring);will-change:transform,width}
-#tabs button{position:relative;z-index:1;background:none;border:none;border-radius:999px;
-  padding:.42em .95em;font-size:clamp(16px,1vw + 6px,26px);font-weight:600;
-  color:rgba(244,246,255,.55);backdrop-filter:none;white-space:nowrap;
-  transition:color .25s,transform .3s var(--ease)}
-#tabs button:hover{color:#fff;background:none;transform:scale(1.03)}
-#tabs button.active{color:#fff;text-shadow:0 2px 18px rgba(0,0,0,.7)}
-.headerActions{display:flex;gap:8px;flex-wrap:nowrap;align-items:center;min-width:0}
-#search{width:clamp(118px,17vw,300px)}
-button,input{font:inherit;color:inherit}
-/* Ícones desenhados (SVG inline): a interface não usa emoji */
-.ico{width:1.15em;height:1.15em;flex:0 0 auto;vertical-align:-.22em}
-/* TODOS os botões: enchem suave no hover (scale+brilho, sem salto),
-   comprimem suave no clique, ripple via JS */
+body[data-tab="library"] #bgShade,body[data-tab="favorite"] #bgShade,
+body[data-tab="achievements"] #bgShade{background:
+  linear-gradient(180deg,rgba(5,6,18,.42),transparent 34%,rgba(5,6,18,.72) 100%)}
+/* ---- Barra lateral ---- */
+#sidebar{position:relative;z-index:2;flex:0 0 var(--side-w);display:flex;flex-direction:column;
+  gap:4px;padding:clamp(14px,2.4vh,26px) 14px;
+  background:color-mix(in srgb,var(--tone) 46%,rgba(6,7,20,.88));
+  border-right:1px solid rgba(255,255,255,.13);backdrop-filter:blur(18px)}
+.brand{display:flex;align-items:center;gap:10px;padding:2px 10px 18px;font-size:1.28em;font-weight:800;letter-spacing:.01em}
+.brandStar{width:26px;height:26px;color:#c9a7ff;filter:drop-shadow(0 0 10px rgba(170,120,255,.75))}
+#tabs{display:flex;flex-direction:column;gap:4px}
+#tabs button,.sideBtn{justify-content:flex-start;width:100%;background:none;border:1px solid transparent;
+  border-radius:12px;padding:.62em .8em;font-weight:600;color:rgba(244,246,255,.72);backdrop-filter:none;
+  transition:background .25s,color .25s,transform .3s var(--ease)}
+#tabs button:hover,.sideBtn:hover{background:rgba(255,255,255,.1);color:#fff;transform:none;box-shadow:none}
+#tabs button.active{background:rgba(255,255,255,.16);border-color:rgba(255,255,255,.3);color:#fff;
+  box-shadow:0 8px 24px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.3)}
+#tabs button .ico,.sideBtn .ico{width:1.25em;height:1.25em}
+.sideSpacer{flex:1}
+#content{position:relative;z-index:1;flex:1;min-width:0;display:flex;flex-direction:column}
+header{flex:0 0 auto;height:var(--header-h);display:flex;align-items:center;gap:12px;
+  padding:10px var(--pad-x) 6px;min-width:0}
+.searchWrap{position:relative;display:flex;align-items:center;min-width:0}
+.searchWrap .searchIco{position:absolute;left:14px;color:#aeb9e4;pointer-events:none}
+.searchWrap input{padding-left:2.5em;width:clamp(200px,30vw,460px)}
+button,input,select{font:inherit;color:inherit}
+.ico{width:1.15em;height:1.15em;flex:0 0 auto;vertical-align:-.22em;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 button{position:relative;overflow:hidden;display:inline-flex;align-items:center;justify-content:center;gap:.45em;
   background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.22);
   border-radius:999px;padding:.55em 1em;cursor:pointer;backdrop-filter:blur(12px);white-space:nowrap;
@@ -51,71 +68,77 @@ button{position:relative;overflow:hidden;display:inline-flex;align-items:center;
 button:hover{background:rgba(255,255,255,.20);transform:scale(1.03);box-shadow:0 0 0 1px rgba(255,255,255,.18),0 8px 26px rgba(120,190,255,.28)}
 button:active{transform:scale(.97);transition-duration:.12s}
 button:disabled{opacity:.55;cursor:default;transform:none}
-button:focus-visible,input:focus-visible{outline:2px solid #8fd3ff;outline-offset:2px}
-button.primary{background:#f4f6ff;color:#11142b;border-color:transparent;font-weight:700}
-button.primary:hover{background:#fff;transform:scale(1.03);box-shadow:0 0 0 1px rgba(255,255,255,.5),0 10px 34px rgba(160,200,255,.45)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #8fd3ff;outline-offset:2px}
+button.primary{background:#2f7bff;color:#fff;border-color:transparent;font-weight:700}
+button.primary:hover{background:#4a8dff;transform:scale(1.03);box-shadow:0 0 0 1px rgba(255,255,255,.4),0 10px 34px rgba(80,150,255,.45)}
 button.ghost{background:rgba(255,255,255,.05);font-size:.86em;padding:.5em .9em}
-#settingsBtn{padding:.55em .7em}
-#settingsBtn .ico{width:1.3em;height:1.3em}
 .ripple{position:absolute;border-radius:50%;pointer-events:none;background:rgba(160,205,255,.45);
   transform:translate(-50%,-50%) scale(0);animation:ripple .55s ease-out forwards}
-button.primary .ripple{background:rgba(70,130,255,.35)}
 @keyframes ripple{to{transform:translate(-50%,-50%) scale(1);opacity:0}}
-/* Brilho varrendo (shine sweep) periódico: primário + selecionado */
-.shine::after,button.primary::after,.tile.selected::after,.gcard.selected .cover::after,#tabPill::after{
+button.primary::after,.tile.selected::after,.gcard.selected .cover::after{
   content:"";position:absolute;inset:0;pointer-events:none;z-index:3;
-  background:linear-gradient(105deg,transparent 35%,rgba(255,255,255,.55) 50%,transparent 65%);
+  background:linear-gradient(105deg,transparent 35%,rgba(255,255,255,.5) 50%,transparent 65%);
   transform:translateX(-130%) skewX(-12deg);animation:shine 3.2s ease-in-out infinite}
 @keyframes shine{0%,55%{transform:translateX(-130%) skewX(-12deg)}82%,100%{transform:translateX(130%) skewX(-12deg)}}
 input{background:rgba(8,10,28,.55);border:1px solid rgba(255,255,255,.25);border-radius:999px;padding:.55em 1em;outline:none;min-width:0;transition:border-color .2s,box-shadow .2s}
 input:focus{border-color:#8fd3ff;box-shadow:0 0 0 3px rgba(80,160,255,.25)}
-#updateBanner{position:fixed;top:calc(var(--header-h) + 4px);left:50%;transform:translateX(-50%);width:min(880px,calc(100vw - 2*var(--pad-x)));z-index:6;display:flex;gap:10px;align-items:center;padding:10px 16px;background:rgba(47,123,255,.25);border:1px solid rgba(143,211,255,.55);border-radius:16px;backdrop-filter:blur(12px);animation:dropIn .45s var(--spring)}
+select{background:rgba(8,10,28,.55);border:1px solid rgba(255,255,255,.25);border-radius:999px;
+  padding:.42em .8em;outline:none;cursor:pointer}
+select option{background:#141736;color:#f4f6ff}
+/* Interruptor (switch) das configurações e do filtro Instalado */
+.switch{position:relative;display:inline-flex;flex:0 0 auto;cursor:pointer}
+.switch input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+.switch .track{width:46px;height:26px;border-radius:999px;background:rgba(255,255,255,.2);
+  border:1px solid rgba(255,255,255,.3);transition:background .25s;position:relative}
+.switch .track::after{content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;
+  background:#dfe6ff;transition:transform .3s var(--ease)}
+.switch input:checked + .track{background:#2f7bff}
+.switch input:checked + .track::after{transform:translateX(20px);background:#fff}
+.switch input:focus-visible + .track{outline:2px solid #8fd3ff;outline-offset:2px}
+.switchWrap{display:inline-flex;align-items:center;gap:8px;font-size:.88em;cursor:pointer;white-space:nowrap}
+#updateBanner{position:fixed;top:calc(var(--header-h) + 4px);left:calc(var(--side-w) + (100vw - var(--side-w))/2);
+  transform:translateX(-50%);width:min(880px,calc(100vw - var(--side-w) - 2*var(--pad-x)));z-index:6;
+  display:flex;gap:10px;align-items:center;padding:10px 16px;background:rgba(47,123,255,.25);
+  border:1px solid rgba(143,211,255,.55);border-radius:16px;backdrop-filter:blur(12px);animation:fadeIn .45s var(--spring)}
 #updateBanner[hidden]{display:none}
 #updateBannerText{flex:1;min-width:0;overflow-wrap:anywhere}
 #updateDismissBtn{padding:4px 10px}
-@keyframes dropIn{from{opacity:0}}
 .modalCard hr{border:none;border-top:1px solid rgba(255,255,255,.16);margin:16px 0}
-#filters{flex:0 0 auto;height:var(--filters-h);display:flex;gap:8px;padding:5px var(--pad-x);flex-wrap:nowrap;align-items:center;overflow:hidden}
-#filters button{padding:.38em .95em;font-size:.86em}
-#filters button.active{background:#f4f6ff;color:#11142b;font-weight:700}
-/* Troca de tela: só fade bem leve */
-.viewIn{animation:viewIn .42s var(--ease)}
-@keyframes viewIn{from{opacity:0}}
-/* Barras de rolagem estilizadas (finas, translúcidas) onde há rolagem
-   vertical; a fileira horizontal dos Recentes segue sem barra. */
-#grid,#detail,#gamePage,.modalCard,#ctxMenu{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.28) transparent}
+.viewIn{animation:fadeIn .42s var(--ease)}
+.viewTitle{margin:6px 0 4px;font-size:clamp(24px,1.6vw + 12px,38px);text-shadow:0 3px 18px rgba(0,0,0,.8)}
+#grid,#detail,#gamePage,.modalCard,#ctxMenu,#achView{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.28) transparent}
 #grid::-webkit-scrollbar,#detail::-webkit-scrollbar,#gamePage::-webkit-scrollbar,
-.modalCard::-webkit-scrollbar,#ctxMenu::-webkit-scrollbar{width:10px;height:10px}
+.modalCard::-webkit-scrollbar,#ctxMenu::-webkit-scrollbar,#achView::-webkit-scrollbar{width:10px;height:10px}
 #grid::-webkit-scrollbar-thumb,#detail::-webkit-scrollbar-thumb,#gamePage::-webkit-scrollbar-thumb,
-.modalCard::-webkit-scrollbar-thumb,#ctxMenu::-webkit-scrollbar-thumb{
+.modalCard::-webkit-scrollbar-thumb,#ctxMenu::-webkit-scrollbar-thumb,#achView::-webkit-scrollbar-thumb{
   background:rgba(255,255,255,.22);border-radius:99px;border:2px solid transparent;background-clip:content-box}
-#grid::-webkit-scrollbar-thumb:hover,#detail::-webkit-scrollbar-thumb:hover,
-#gamePage::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.38);background-clip:content-box}
-#grid::-webkit-scrollbar-track,#detail::-webkit-scrollbar-track,
-#gamePage::-webkit-scrollbar-track{background:transparent}
+#grid::-webkit-scrollbar-track,#detail::-webkit-scrollbar-track,#gamePage::-webkit-scrollbar-track{background:transparent}
+/* Nome ainda sendo buscado: indicação discreta, nunca número cru */
+.namePending{display:inline-flex;align-items:center;gap:5px;margin-left:7px;padding:2px 8px;border-radius:999px;
+  background:rgba(143,211,255,.16);border:1px solid rgba(143,211,255,.45);color:#bfe3ff;
+  font-size:11px;font-weight:600;vertical-align:middle;white-space:nowrap}
+.namePending::before{content:"";width:7px;height:7px;border-radius:50%;background:#8fd3ff;animation:pulse 1.5s infinite}
 
-/* ---- Home / Recentes ---- */
-#homeView{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) var(--panel-w);gap:clamp(14px,1.6vw,28px);padding:4px var(--pad-x) 12px}
-#homeView[hidden],#gridView[hidden]{display:none}
+/* ---- Recentes ---- */
+#homeView{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) var(--panel-w);
+  gap:clamp(14px,1.6vw,28px);padding:4px var(--pad-x) 12px}
+#homeView[hidden],#gridView[hidden],#achView[hidden]{display:none}
 #homeMain{min-width:0;min-height:0;display:flex;flex-direction:column}
-/* Fileira PS5: trilho de altura FIXA (derivada do tile selecionado) e
-   ícones que crescem de verdade (width/height animados): o selecionado
-   abre espaço e os vizinhos deslizam para os lados, sem sobrepor
-   ninguém. Como o trilho tem altura fixa e o crescimento é horizontal
-   dentro dele, hero, painel e header não se movem — nada de quique na
-   tela toda. O JS compensa o scrollLeft durante a animação p/ o
-   selecionado não fugir. Tamanhos fluidos via --tile* (clamp). */
-#row{flex:0 0 auto;height:var(--row-h);display:flex;gap:clamp(10px,1vw,18px);align-items:center;overflow-x:auto;overflow-y:hidden;
-  padding:0 clamp(28px,3.4vw,64px) 0 clamp(24px,3vw,56px);scroll-padding-inline:clamp(28px,3.4vw,64px);
-  scroll-behavior:smooth;scrollbar-width:none}
+/* Fileira: trilho de altura FIXA e ícones que crescem de verdade — o
+   selecionado abre espaço e os vizinhos deslizam, sem sobrepor e sem
+   mover hero/painel. O JS compensa o scrollLeft durante a animação. */
+#row{flex:0 0 auto;height:var(--row-h);display:flex;gap:clamp(10px,1vw,18px);align-items:center;
+  overflow-x:auto;overflow-y:hidden;padding:0 clamp(28px,3.4vw,64px) 0 clamp(24px,3vw,56px);
+  scroll-padding-inline:clamp(28px,3.4vw,64px);scroll-behavior:smooth;scrollbar-width:none}
 #row::-webkit-scrollbar{display:none}
-.tile{flex:0 0 auto;width:var(--tile);height:var(--tile);border-radius:clamp(14px,1.4vw,24px);overflow:hidden;cursor:pointer;position:relative;
-  border:2px solid rgba(255,255,255,.14);background:linear-gradient(160deg,#27306b,#10142f);
-  box-shadow:0 14px 34px rgba(0,0,0,.55);
+.tile{flex:0 0 auto;width:var(--tile);height:var(--tile);border-radius:clamp(14px,1.4vw,24px);
+  overflow:hidden;cursor:pointer;position:relative;border:2px solid rgba(255,255,255,.14);
+  background:linear-gradient(160deg,#27306b,#10142f);box-shadow:0 14px 34px rgba(0,0,0,.55);
   transition:width .45s var(--ease),height .45s var(--ease),border-color .3s,box-shadow .35s,opacity .3s}
 .tile img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .5s var(--ease),filter .3s}
 .tile:hover img{transform:scale(1.05)}
-.tile.near{width:var(--tile-near);height:var(--tile-near);z-index:2;border-color:rgba(255,255,255,.4);box-shadow:0 16px 38px rgba(0,0,0,.6),0 0 22px rgba(120,190,255,.18)}
+.tile.near{width:var(--tile-near);height:var(--tile-near);z-index:2;border-color:rgba(255,255,255,.4);
+  box-shadow:0 16px 38px rgba(0,0,0,.6),0 0 22px rgba(120,190,255,.18)}
 .tile.near2{width:var(--tile-near2);height:var(--tile-near2)}
 .tile.selected,.tile.selected:hover{width:var(--tile-sel);height:var(--tile-sel);border-color:#fff;z-index:4;
   box-shadow:0 0 0 3px rgba(140,200,255,.55),0 30px 60px rgba(0,0,0,.7),0 0 42px rgba(120,190,255,.35)}
@@ -123,7 +146,8 @@ input:focus{border-color:#8fd3ff;box-shadow:0 0 0 3px rgba(80,160,255,.25)}
   border-radius:999px;padding:4px;color:#ffd76a;z-index:4}
 .tile .fav .ico,.gcard .fav .ico{width:13px;height:13px}
 @keyframes barGrow{from{transform:scaleX(0)}}
-.placeholder{height:100%;position:relative;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;padding:14px;text-align:left}
+.placeholder{height:100%;position:relative;overflow:hidden;display:flex;flex-direction:column;
+  justify-content:flex-end;padding:14px;text-align:left}
 .placeholder::before{content:"";position:absolute;inset:0;pointer-events:none;
   background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.14) 48%,transparent 62%)}
 .placeholder::after{content:"";position:absolute;left:0;right:0;bottom:0;height:55%;pointer-events:none;
@@ -141,36 +165,36 @@ input:focus{border-color:#8fd3ff;box-shadow:0 0 0 3px rgba(80,160,255,.25)}
 #recentNotice{flex:0 0 auto;height:22px;line-height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #recentNotice[hidden]{display:block;visibility:hidden}
 #bottomStack{flex:0 0 auto;margin-top:auto;min-height:0}
-#heroInfo{min-height:clamp(196px,38vh,348px);display:flex;flex-direction:column;justify-content:flex-end;
+#heroInfo{min-height:clamp(190px,36vh,340px);display:flex;flex-direction:column;justify-content:flex-end;
   padding:10px 6px clamp(14px,2.6vh,28px);max-width:min(840px,96%)}
-#heroInfo.swap>*{animation:heroIn .5s var(--ease) both}
+#heroInfo.swap>*{animation:fadeIn .5s var(--ease) both}
 #heroInfo.swap>*:nth-child(2){animation-delay:.05s}#heroInfo.swap>*:nth-child(3){animation-delay:.1s}
 #heroInfo.swap>*:nth-child(4){animation-delay:.15s}
-@keyframes heroIn{from{opacity:0}}
-#heroInfo .logoImg{max-width:min(480px,82%);max-height:clamp(64px,13vh,112px);object-fit:contain;object-position:left bottom;display:block;filter:drop-shadow(0 10px 28px rgba(0,0,0,.65));margin-bottom:12px}
+#heroInfo .logoImg{max-width:min(480px,82%);max-height:clamp(64px,13vh,112px);object-fit:contain;
+  object-position:left bottom;display:block;filter:drop-shadow(0 10px 28px rgba(0,0,0,.65));margin-bottom:12px}
 #heroInfo h2{margin:0;font-size:clamp(34px,min(4.8vw,9vh),78px);line-height:1.06;letter-spacing:.01em;
   text-shadow:0 6px 34px rgba(0,0,0,.75);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 #heroInfo .heroMeta{margin:12px 0 0;color:#e6ebff;font-size:clamp(14px,.5vw + 9px,19px);line-height:1.45;
   text-shadow:0 2px 14px rgba(0,0,0,.85);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 #heroInfo .heroActions{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
 #heroInfo .heroActions .primary{font-size:1.14em;padding:.72em 1.9em}
-/* Progresso de conquistas (só painel dos Recentes e página do jogo) */
 .achProg{display:flex;align-items:center;gap:10px;margin:8px 0;max-width:460px}
 .achBar{flex:1;height:9px;border-radius:999px;background:rgba(255,255,255,.16);overflow:hidden}
-.achBar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#ffd76a,#ffb03a);transform-origin:left;animation:barGrow .9s var(--ease)}
+.achBar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#ffd76a,#ffb03a);
+  transform-origin:left;animation:barGrow .9s var(--ease)}
 .achProg b{font-size:.86em;white-space:nowrap;text-shadow:0 1px 8px rgba(0,0,0,.8)}
 .achProgIco{display:inline-flex;color:#ffd76a}
 .achCount .ico{color:#ffd76a}
-/* Painel lateral: fade leve ao trocar de jogo */
-#detail{min-width:0;min-height:0;overflow-y:auto;background:rgba(9,11,30,.62);border:1px solid rgba(255,255,255,.16);
-  border-radius:24px;padding:clamp(16px,1.4vw,26px);backdrop-filter:blur(18px);
-  box-shadow:0 24px 60px rgba(0,0,0,.5)}
-#detail.panelIn{animation:panelIn .45s var(--ease)}
-@keyframes panelIn{from{opacity:0}}
+/* Painel lateral: só nos Recentes */
+#detail{min-width:0;min-height:0;overflow-y:auto;background:rgba(9,11,30,.62);
+  border:1px solid rgba(255,255,255,.16);border-radius:24px;padding:clamp(16px,1.4vw,26px);
+  backdrop-filter:blur(18px);box-shadow:0 24px 60px rgba(0,0,0,.5)}
+#detail.panelIn{animation:fadeIn .45s var(--ease)}
 #detail h2{margin:0 0 4px;font-size:clamp(20px,1.1vw + 11px,29px);line-height:1.15;overflow-wrap:anywhere}
 .muted{color:#b9c2e8}.small{font-size:.86em}
 .badges{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
-.badge{display:inline-flex;align-items:center;gap:6px;background:rgba(255,255,255,.12);border-radius:999px;padding:4px 10px;font-size:.8em}
+.badge{display:inline-flex;align-items:center;gap:6px;background:rgba(255,255,255,.12);
+  border-radius:999px;padding:4px 10px;font-size:.8em}
 .badge.warn{background:rgba(255,176,58,.25);color:#ffd9a0}
 .liveDot{width:8px;height:8px;border-radius:50%;background:#5eeaa0;flex:0 0 auto;animation:pulse 2s infinite}
 .playRow{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
@@ -184,18 +208,20 @@ input:focus{border-color:#8fd3ff;box-shadow:0 0 0 3px rgba(80,160,255,.25)}
 section.box{border-top:1px solid rgba(255,255,255,.14);padding-top:14px;margin-top:14px}
 section.box h3{margin:0 0 10px;font-size:clamp(16px,.5vw + 12px,21px)}
 .stat b.smallVal{font-size:.86em;line-height:1.65;letter-spacing:-.01em}
-/* Resumo da última sessão */
 .sessionStats{grid-template-columns:repeat(auto-fit,minmax(92px,1fr))}
 .sessionStats .stat b{font-size:clamp(16px,.5vw + 11px,21px)}
 .sessionAchTitle{margin:14px 0 2px;font-weight:700}
 .sessionTips{margin:10px 0 0;padding-left:1.2em;color:#d7defc;line-height:1.5}
-/* Motivo exato (backend) de conquistas indisponíveis */
 .achReason{color:#ffd9a0;background:rgba(255,176,58,.13);border:1px solid rgba(255,176,58,.45);
   border-radius:12px;padding:9px 12px;margin:0 0 10px;font-size:.88em;line-height:1.45;overflow-wrap:anywhere}
 .achReason .ico{color:#ffd76a}
 .achUnavailable{color:#ffd9a0;font-size:.88em;text-shadow:0 1px 10px rgba(0,0,0,.85);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* DLCs agrupadas no jogo base */
+/* Permissão de FPS (PresentMon precisa de elevação) */
+.fpsPermBox{background:rgba(255,176,58,.12);border:1px solid rgba(255,176,58,.5);border-radius:16px;
+  padding:14px 16px;margin-top:14px}
+.fpsPermBox h3{margin:0 0 6px;font-size:1em}
+.fpsPermBox p{margin:0 0 10px;color:#ffe4bb;font-size:.9em;line-height:1.45}
 .dlcList{list-style:none;margin:0;padding:0}
 .dlcList li{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.07)}
 .dlcList li:last-child{border-bottom:none}
@@ -211,14 +237,37 @@ section.box h3{margin:0 0 10px;font-size:clamp(16px,.5vw + 12px,21px)}
 
 /* ---- Biblioteca / Favoritos ---- */
 #gridView{flex:1 1 auto;min-height:0;padding:2px var(--pad-x) 10px;display:flex;flex-direction:column}
-#gridToolbar{flex:0 0 auto;min-height:54px;display:flex;align-items:center;gap:12px;padding:4px 6px;flex-wrap:nowrap;min-width:0}
-#gridCount{font-size:clamp(16px,.7vw + 10px,22px);font-weight:700;text-shadow:0 2px 14px rgba(0,0,0,.85);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-#gridToolbar .toolbarHint{white-space:nowrap}
-#rescanBtn{padding:.62em 1.35em}
+/* Continuar jogando: só o último jogo jogado, card largo com banner */
+#continueCard{flex:0 0 auto;position:relative;border-radius:20px;overflow:hidden;margin:6px 6px 14px;
+  min-height:clamp(150px,24vh,240px);display:flex;align-items:flex-end;
+  border:1px solid rgba(255,255,255,.22);box-shadow:0 24px 56px rgba(0,0,0,.55);
+  background:linear-gradient(160deg,#27306b,#10142f);animation:fadeIn .45s var(--ease)}
+#continueCard[hidden]{display:none}
+#continueCard .ccBanner{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 24%}
+#continueCard .placeholder{position:absolute;inset:0}
+#continueCard .ccShade{position:absolute;inset:0;background:
+  linear-gradient(90deg,rgba(5,6,18,.88) 0%,rgba(5,6,18,.45) 52%,transparent 82%),
+  linear-gradient(0deg,rgba(5,6,18,.72),transparent 55%)}
+#continueCard .ccBody{position:relative;z-index:1;padding:clamp(16px,2.2vh,26px) clamp(18px,2vw,32px);max-width:min(760px,92%)}
+#continueCard .ccLabel{font-size:.8em;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:#bfe3ff}
+#continueCard h2{margin:4px 0 6px;font-size:clamp(26px,2.2vw + 10px,46px);line-height:1.08;
+  text-shadow:0 5px 28px rgba(0,0,0,.8);overflow-wrap:anywhere}
+#continueCard .ccMeta{margin:0;color:#e6ebff;text-shadow:0 2px 12px rgba(0,0,0,.85)}
+#continueCard .ccActions{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap}
+#continueCard .ccActions .primary{font-size:1.08em;padding:.68em 2em}
+#gridToolbar{flex:0 0 auto;min-height:54px;display:flex;align-items:center;gap:12px;
+  padding:4px 6px;flex-wrap:wrap;min-width:0}
+#gridCount{font-size:clamp(18px,.9vw + 11px,27px);font-weight:800;
+  text-shadow:0 2px 14px rgba(0,0,0,.85);white-space:nowrap}
+#filters{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#filters button{padding:.38em .95em;font-size:.86em}
+#filters button.active{background:#f4f6ff;color:#11142b;font-weight:700}
+.sortWrap{display:inline-flex;align-items:center;gap:8px;font-size:.88em;color:#c6cfef;white-space:nowrap}
 #grid{flex:1;min-height:0;overflow-y:auto;display:grid;
   grid-template-columns:repeat(auto-fill,minmax(var(--card-min),1fr));
   gap:clamp(16px,1.5vw,28px) clamp(14px,1.2vw,24px);
   padding:16px 8px 24px;align-content:start}
+.gridSentinel{grid-column:1/-1;height:2px}
 .gcard{cursor:pointer;min-width:0;position:relative;transition:transform .38s var(--ease)}
 .gcard.enter{animation:cardIn .5s var(--ease) both;animation-delay:calc(var(--i,0)*38ms)}
 @keyframes cardIn{from{opacity:0;transform:scale(.97)}}
@@ -233,27 +282,49 @@ section.box h3{margin:0 0 10px;font-size:clamp(16px,.5vw + 12px,21px)}
 .gcard:hover .cover::before{opacity:1;transform:translateX(130%) skewX(-12deg)}
 .gcard img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .5s var(--ease),filter .3s}
 .gcard:hover img{transform:scale(1.05)}
-.gcard.selected .cover{border-color:#fff;box-shadow:0 0 0 3px rgba(140,200,255,.55),0 26px 54px rgba(0,0,0,.65),0 0 38px rgba(120,190,255,.3)}
+.gcard.selected .cover{border-color:#fff;box-shadow:0 0 0 3px rgba(140,200,255,.55),
+  0 26px 54px rgba(0,0,0,.65),0 0 38px rgba(120,190,255,.3)}
 .gcard .meta{margin-top:9px;min-height:46px;overflow:hidden}
-.gcard .name{font-weight:700;font-size:clamp(14px,.45vw + 10px,18px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 2px 12px rgba(0,0,0,.8)}
+.gcard .name{font-weight:700;font-size:clamp(14px,.45vw + 10px,18px);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;text-shadow:0 2px 12px rgba(0,0,0,.8)}
 .gcard .sub{color:#c6cfef;font-size:.8em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
-/* Não instalado: dessaturado + selo */
 .notInstalled img{filter:saturate(.3) brightness(.72)}
 .notInstalled:hover img{filter:saturate(.65) brightness(.9)}
 .installBadge{position:absolute;left:8px;top:8px;z-index:4;background:rgba(8,10,28,.78);color:#ffd9a0;
   border:1px solid rgba(255,176,58,.6);border-radius:999px;padding:3px 9px;font-size:11px;font-weight:700}
-#empty{margin:clamp(18px,4vh,44px) var(--pad-x);max-width:600px;background:rgba(10,12,34,.72);border:1px solid rgba(255,255,255,.16);border-radius:20px;padding:clamp(18px,2vw,28px);animation:viewIn .45s var(--ease);line-height:1.55}
-/* Modal: fade + scale bem leve, fundo escurece suave */
-.modal{position:fixed;inset:0;background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center;z-index:5;padding:16px;animation:fadeIn .3s ease}
+#empty{margin:clamp(18px,4vh,44px) var(--pad-x);max-width:600px;background:rgba(10,12,34,.72);
+  border:1px solid rgba(255,255,255,.16);border-radius:20px;padding:clamp(18px,2vw,28px);
+  animation:fadeIn .45s var(--ease);line-height:1.55}
+/* ---- Conquistas (seção) ---- */
+#achView{flex:1 1 auto;min-height:0;overflow-y:auto;padding:8px var(--pad-x) 28px}
+#achSummary{margin:2px 0 18px}
+.achGameRow{display:flex;gap:16px;align-items:center;width:100%;text-align:left;justify-content:flex-start;
+  background:rgba(9,11,30,.55);border:1px solid rgba(255,255,255,.14);border-radius:18px;
+  padding:12px 18px 12px 12px;margin-bottom:10px;backdrop-filter:blur(14px)}
+.achGameRow:hover{transform:scale(1.008)}
+.achGameRow .cover{flex:0 0 auto;width:54px;height:72px;border-radius:10px;overflow:hidden;position:relative;
+  background:linear-gradient(160deg,#27306b,#10142f)}
+.achGameRow .cover img{width:100%;height:100%;object-fit:cover;display:block}
+.achGameRow .cover .placeholder{padding:6px}.achGameRow .phInitials{font-size:22px}
+.achGameRow .phName{display:none}
+.achGameRow .info{flex:1;min-width:0}
+.achGameRow .info b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.achGameRow .achProg{max-width:520px;margin:6px 0 0}
+/* Modal */
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.62);display:flex;align-items:center;
+  justify-content:center;z-index:5;padding:16px;animation:fadeIn .3s ease}
 .modal[hidden]{display:none}
 @keyframes fadeIn{from{opacity:0}}
-.modalCard{width:min(600px,calc(100vw - 32px));max-height:92vh;max-height:92dvh;overflow-y:auto;background:#121632;
-  border:1px solid rgba(255,255,255,.2);border-radius:22px;padding:clamp(18px,2vw,28px);animation:modalIn .45s var(--spring)}
-@keyframes modalIn{from{opacity:0;transform:scale(.97)}}
+.modalCard{width:min(620px,calc(100vw - 32px));max-height:92vh;max-height:92dvh;overflow-y:auto;
+  background:#121632;border:1px solid rgba(255,255,255,.2);border-radius:22px;
+  padding:clamp(18px,2vw,28px);animation:cardIn .45s var(--spring)}
 .modalActions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.spacer{flex:1}
 .setTitle{margin:6px 0 4px}
-/* Contas */
-.accountCard{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);border-radius:16px;padding:14px;margin:10px 0;transition:border-color .3s}
+.setRow{display:flex;align-items:center;gap:16px;padding:12px 2px;border-bottom:1px solid rgba(255,255,255,.08)}
+.setRow:last-of-type{border-bottom:none}
+.setText{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.accountCard{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);
+  border-radius:16px;padding:14px;margin:10px 0;transition:border-color .3s}
 .accountCard.connected{border-color:rgba(110,231,160,.5)}
 .accountCard .accHead{display:flex;align-items:center;gap:10px}
 .accountCard .accName{font-weight:800;font-size:1.1em;flex:1}
@@ -263,28 +334,30 @@ section.box h3{margin:0 0 10px;font-size:clamp(16px,.5vw + 12px,21px)}
 .accountCard .accBody{margin-top:8px;color:#c6cfef;line-height:1.5}
 .accountCard .accActions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .syncNotice{display:inline-flex;align-items:center;gap:8px;margin:0;padding:6px 12px;max-width:min(340px,38vw);
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-  background:rgba(10,13,36,.6);border:1px solid rgba(143,211,255,.4);border-radius:999px;animation:fadeIn .4s ease}
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:rgba(10,13,36,.6);
+  border:1px solid rgba(143,211,255,.4);border-radius:999px;animation:fadeIn .4s ease}
 .syncNotice[hidden]{display:inline-flex;visibility:hidden}
 .syncNotice::before,.accSync::before{content:"";width:8px;height:8px;border-radius:50%;flex:0 0 auto;
   background:#8fd3ff;animation:pulse 1.6s infinite}
 .accSync{display:inline-flex;align-items:center;gap:7px;color:#8fd3ff;font-weight:600}
-.accError{color:#ffb4b4;background:rgba(255,90,90,.12);border:1px solid rgba(255,120,120,.4);border-radius:10px;padding:8px 11px;margin-top:8px;font-size:.88em}
-/* Pastas de jogos do usuário */
+.accError{color:#ffb4b4;background:rgba(255,90,90,.12);border:1px solid rgba(255,120,120,.4);
+  border-radius:10px;padding:8px 11px;margin-top:8px;font-size:.88em}
 .folderRow{display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.06);
   border:1px solid rgba(255,255,255,.14);border-radius:14px;padding:9px 12px;margin:8px 0}
 .folderRow .folderPath{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;
   white-space:nowrap;font-size:.92em;color:#dbe4ff}
-/* Toasts */
-#toast{position:fixed;left:50%;bottom:clamp(18px,4vh,40px);transform:translate(-50%,0) scale(.97);opacity:0;background:#171c42;
-  border:1px solid rgba(255,255,255,.25);padding:11px 18px;border-radius:999px;z-index:9;max-width:92vw;text-align:center;
+#toast{position:fixed;left:50%;bottom:clamp(18px,4vh,40px);transform:translate(-50%,0) scale(.97);
+  opacity:0;background:#171c42;border:1px solid rgba(255,255,255,.25);padding:11px 18px;
+  border-radius:999px;z-index:9;max-width:92vw;text-align:center;
   transition:opacity .35s,transform .4s var(--ease);pointer-events:none}
 #toast.show{opacity:1;transform:translate(-50%,0) scale(1)}
 #toast[hidden]{display:none}
-#achToast{position:fixed;right:clamp(14px,2vw,30px);bottom:clamp(16px,3.5vh,36px);z-index:10;display:flex;gap:12px;align-items:center;max-width:min(400px,92vw);
-  background:linear-gradient(160deg,rgba(38,34,14,.94),rgba(16,18,44,.94));border:1px solid rgba(255,215,106,.65);
-  border-radius:18px;padding:13px 16px;box-shadow:0 22px 50px rgba(0,0,0,.65);
-  transform:translateX(120%);opacity:0;transition:transform .55s var(--ease),opacity .4s}
+#achToast{position:fixed;right:clamp(14px,2vw,30px);bottom:clamp(16px,3.5vh,36px);z-index:10;
+  display:flex;gap:12px;align-items:center;max-width:min(400px,92vw);
+  background:linear-gradient(160deg,rgba(38,34,14,.94),rgba(16,18,44,.94));
+  border:1px solid rgba(255,215,106,.65);border-radius:18px;padding:13px 16px;
+  box-shadow:0 22px 50px rgba(0,0,0,.65);transform:translateX(120%);opacity:0;
+  transition:transform .55s var(--ease),opacity .4s}
 #achToast.show{transform:translateX(0);opacity:1}
 #achToast[hidden]{display:none}
 #achToast img{width:52px;height:52px;border-radius:12px;flex:0 0 auto}
@@ -294,38 +367,36 @@ section.box h3{margin:0 0 10px;font-size:clamp(16px,.5vw + 12px,21px)}
 #achToast .atLabel{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#ffd76a;font-weight:700}
 #achToast .atName{font-weight:800;overflow-wrap:anywhere}
 #achToast .atGame{color:#c6cfef;font-size:.86em;overflow-wrap:anywhere}
-@media(max-width:1720px){
-  #gridToolbar .toolbarHint{display:none}
+@media(max-width:1180px){
+  :root{--panel-w:clamp(272px,27vw,360px);--side-w:clamp(178px,18vw,220px)}
+  .syncNotice{display:none}.syncNotice[hidden]{display:none}
 }
-#gridToolbar button{flex:0 0 auto}
 @media(max-width:980px){
+  :root{--side-w:72px}
+  #sidebar{padding-inline:10px;align-items:center}
+  .brand span{display:none}.brand{padding-inline:0}
+  #tabs button,.sideBtn{font-size:0;justify-content:center;padding:.7em}
+  #tabs button .ico,.sideBtn .ico{width:22px;height:22px}
   #homeView{grid-template-columns:minmax(0,1fr);overflow-y:auto;scrollbar-width:none}
   #homeView::-webkit-scrollbar{display:none}
   #detail{overflow:visible}
   #heroInfo{min-height:clamp(170px,32vh,300px)}
-}
-@media(max-width:860px){
-  #search{width:104px}
-  #tabs button{padding:.42em .7em}
-  .syncNotice{display:none}
-  .syncNotice[hidden]{display:none}
+  .searchWrap input{width:min(46vw,320px)}
 }
 @media(prefers-reduced-motion:reduce){
-  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
-  #row{scroll-behavior:auto}.shine::after,button.primary::after,.tile.selected::after,
-  .gcard.selected .cover::after,#tabPill::after{display:none}
-  button:hover,button.primary:hover,#tabs button:hover,.gcard:hover,
-  .tile:hover img,.gcard:hover img{transform:none}
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;
+    transition-duration:.01ms!important}
+  #row{scroll-behavior:auto}
+  button.primary::after,.tile.selected::after,.gcard.selected .cover::after{display:none}
+  button:hover,button.primary:hover,.gcard:hover,.tile:hover img,.gcard:hover img{transform:none}
 }
-
-/* ---- Menu de contexto (botão direito) ---- */
+/* Menu de contexto (botão direito) */
 #ctxMenu{position:fixed;z-index:20;min-width:256px;max-width:min(330px,calc(100vw - 16px));
-  max-height:calc(100dvh - 16px);overflow-y:auto;padding:6px;
-  background:rgba(17,21,50,.94);border:1px solid rgba(255,255,255,.22);border-radius:16px;
-  box-shadow:0 26px 60px rgba(0,0,0,.7),inset 0 1px 0 rgba(255,255,255,.12);backdrop-filter:blur(18px);
-  animation:ctxIn .22s var(--ease)}
+  max-height:calc(100dvh - 16px);overflow-y:auto;padding:6px;background:rgba(17,21,50,.94);
+  border:1px solid rgba(255,255,255,.22);border-radius:16px;
+  box-shadow:0 26px 60px rgba(0,0,0,.7),inset 0 1px 0 rgba(255,255,255,.12);
+  backdrop-filter:blur(18px);animation:cardIn .22s var(--ease)}
 #ctxMenu[hidden]{display:none}
-@keyframes ctxIn{from{opacity:0;transform:scale(.97)}}
 .ctxHead{padding:9px 12px 1px;font-weight:800;font-size:1.05em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ctxSub{padding:0 12px 8px;color:#b9c2e8;font-size:.8em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ctxSep{height:1px;background:rgba(255,255,255,.14);margin:6px 8px}
@@ -340,7 +411,7 @@ section.box h3{margin:0 0 10px;font-size:clamp(16px,.5vw + 12px,21px)}
 #ctxMenu button.danger:hover{background:rgba(255,90,90,.16)}
 button.danger{color:#ffb4b4;border-color:rgba(255,120,120,.45)}
 button.danger:hover{background:rgba(255,90,90,.18)}
-/* ---- Confirmação (instalar/remover) ---- */
+/* Confirmação (instalar/remover) */
 .confirmCard{width:min(480px,calc(100vw - 32px))}
 .confirmBody{display:flex;gap:18px;align-items:center}
 #confirmCover{flex:0 0 auto}
@@ -351,10 +422,7 @@ button.danger:hover{background:rgba(255,90,90,.18)}
 .confirmTexts h2{margin:0 0 8px;font-size:clamp(19px,1vw + 12px,25px);overflow-wrap:anywhere}
 .confirmTexts p{margin:0;line-height:1.45}
 .confirmActions{margin-top:20px}
-
-/* ---- Página do jogo (clique esquerdo / Enter) ---- */
-/* Banner grande de fundo = layers hero em tela cheia; a página rola
-   por cima com fade suave ao abrir, sem salto nem quique. */
+/* Página do jogo */
 #gamePage{flex:1 1 auto;min-height:0;overflow-y:auto;padding:2px var(--pad-x) clamp(24px,4vh,44px)}
 #gamePage[hidden]{display:none}
 #gamePage.pageIn #gamePageBody{animation:pageIn .5s var(--ease)}
@@ -365,17 +433,17 @@ button.danger:hover{background:rgba(255,90,90,.18)}
 .gpHero{display:flex;gap:clamp(20px,2.6vw,44px);align-items:flex-end;
   min-height:clamp(252px,44vh,540px);padding:16px 2px clamp(18px,3vh,32px)}
 .gpHeroMain{flex:1;min-width:0}
-.gpLogo{max-width:min(580px,86%);max-height:clamp(84px,16vh,168px);object-fit:contain;object-position:left bottom;
-  display:block;filter:drop-shadow(0 14px 36px rgba(0,0,0,.7));margin-bottom:16px}
-.gpTitle{margin:0 0 14px;font-size:clamp(38px,min(5.2vw,10vh),88px);line-height:1.04;letter-spacing:.01em;
-  text-shadow:0 8px 40px rgba(0,0,0,.8);overflow-wrap:anywhere}
+.gpLogo{max-width:min(580px,86%);max-height:clamp(84px,16vh,168px);object-fit:contain;
+  object-position:left bottom;display:block;filter:drop-shadow(0 14px 36px rgba(0,0,0,.7));margin-bottom:16px}
+.gpTitle{margin:0 0 14px;font-size:clamp(38px,min(5.2vw,10vh),88px);line-height:1.04;
+  letter-spacing:.01em;text-shadow:0 8px 40px rgba(0,0,0,.8);overflow-wrap:anywhere}
 .gpHero .badges{margin:0 0 14px}
-.gpDesc{max-width:720px;margin:0 0 6px;color:#e6ebff;font-size:clamp(14px,.45vw + 9px,19px);line-height:1.55;
-  text-shadow:0 2px 16px rgba(0,0,0,.85)}
+.gpDesc{max-width:720px;margin:0 0 6px;color:#e6ebff;font-size:clamp(14px,.45vw + 9px,19px);
+  line-height:1.55;text-shadow:0 2px 16px rgba(0,0,0,.85)}
 .gpActions{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:20px}
 .gpActions .gpPlay{font-size:1.22em;padding:.78em 2.3em}
-.gpCover{flex:0 0 auto;width:clamp(138px,12.5vw,216px);aspect-ratio:2/3;border-radius:18px;overflow:hidden;position:relative;
-  border:2px solid rgba(255,255,255,.35);
+.gpCover{flex:0 0 auto;width:clamp(138px,12.5vw,216px);aspect-ratio:2/3;border-radius:18px;
+  overflow:hidden;position:relative;border:2px solid rgba(255,255,255,.35);
   box-shadow:0 30px 64px rgba(0,0,0,.72),0 0 44px rgba(120,190,255,.22)}
 .gpCover img{width:100%;height:100%;object-fit:cover;display:block}
 .gpCover .placeholder{height:100%}
@@ -386,8 +454,9 @@ button.danger:hover{background:rgba(255,90,90,.18)}
 .gpStats .stat span{font-size:.8em}
 .gpGrid{display:grid;grid-template-columns:minmax(0,1fr) clamp(320px,24vw,444px);
   gap:clamp(16px,1.6vw,26px);align-items:start;margin-top:8px}
-.gpGrid section.box,.gpSide section.box{background:rgba(9,11,30,.62);border:1px solid rgba(255,255,255,.15);
-  border-radius:22px;padding:clamp(16px,1.4vw,26px);backdrop-filter:blur(16px);margin-top:0;
+.gpGrid section.box,.gpSide section.box{background:rgba(9,11,30,.62);
+  border:1px solid rgba(255,255,255,.15);border-radius:22px;
+  padding:clamp(16px,1.4vw,26px);backdrop-filter:blur(16px);margin-top:0;
   box-shadow:0 24px 60px rgba(0,0,0,.45)}
 .gpSide{display:flex;flex-direction:column;gap:clamp(16px,1.6vw,26px);min-width:0}
 .gpSectionHead{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
@@ -411,7 +480,6 @@ button.danger:hover{background:rgba(255,90,90,.18)}
 .achCard b,.achCard p{margin:0;overflow-wrap:anywhere}
 .achCard p{color:#b9c2e8;font-size:.86em;line-height:1.4;margin-top:2px}
 .achCard .achWhen,.ach .achWhen{color:#ffd76a;font-size:.8em;font-weight:600}
-.achCard .achPct,.ach .achPct{color:#93a0cf;font-size:.78em}
 .achIcoFallback{flex:0 0 auto;width:56px;height:56px;border-radius:12px;display:flex;
   align-items:center;justify-content:center;background:rgba(255,255,255,.09);color:#ffd76a}
 .achIcoFallback .ico{width:30px;height:30px}
@@ -424,6 +492,4 @@ button.danger:hover{background:rgba(255,90,90,.18)}
   .gpGrid{grid-template-columns:minmax(0,1fr)}
   .gpHero{min-height:clamp(224px,38vh,420px)}
 }
-@media(max-width:860px){
-  .gpCover{display:none}
-}
+@media(max-width:860px){.gpCover{display:none}}
