@@ -17,12 +17,12 @@
 // applyArtToGame coloca a manual na frente e nunca a sobrescreve.
 const G = require('./games');
 const S = require('./scan');
-const { str, strTrim, nowMs, numericAppid, enc, max, min, bool, unique, values, assign, steamSearchUrl, steamAppDetailsUrl, fillEmptyFields } = require('./text');
+const { str, strTrim, nowMs, numericAppid, enc, max, min, bool, unique, values, assign, steamSearchUrl, steamAppDetailsUrl, fillEmptyFields, num, txt, isArr, jsonStr, fromEntries, isObj, isStr, compactList, squashTrim, HOUR, nameInitials, uniqueCI, pick, KNOWN_ART } = require('./text');
 
 const ART_KINDS = ['cover', 'icon', 'hero', 'logo', 'header'];
 // Falha de busca expira curto (6h): jogo novo na loja aparece logo, sem
 // martelar as fontes a cada atualização de biblioteca nem travar 7 dias.
-const ART_MISS_TTL_MS = 6 * 3600 * 1000;
+const ART_MISS_TTL_MS = 6*HOUR;
 const ART_HIT_TTL_MS = G.ART_CACHE_TTL_MS; // 30 dias, igual ao cache Steam
 
 // ---------- Nome limpo para busca ----------
@@ -36,7 +36,8 @@ function cleanArtSearchName(name) {
     .replace(/\s*[-–—:]\s*(19|20)\d{2}\s*$/i, ' ')
     .replace(/\s+(19|20)\d{2}\s*$/i, ' ')
     .replace(/\s+v?\d+(\.\d+){1,3}\s*$/i, ' ')
-    .replace(/\s+/g, ' ').replace(/[\s\-–—:]+$/, '').trim();
+    .replace(/[\s\-–—:]+$/, '');
+  s = squashTrim(s);
   return s || strTrim(name);
 }
 // Chave única do artCache: nome grudado e nome limpo são o MESMO jogo
@@ -49,16 +50,9 @@ function artCacheKey(name) {
 // Variantes da mais limpa à crua (sem subtítulo ajuda em loja que lista
 // só o título base; a crua ajuda quando o subtítulo é o diferencial).
 function artSearchVariants(name) {
-  const out = [];
-  const add = v => {
-    const s = strTrim(v);
-    if (s && !out.some(x => x.toLowerCase() === s.toLowerCase())) out.push(s);
-  };
   const clean = cleanArtSearchName(name);
-  add(clean);
-  add(clean.split(/\s*[-–—:]\s*/)[0]);
-  for (const v of S.searchNameVariants(name)) add(v);
-  return out;
+  return uniqueCI(compactList([clean, clean.split(/\s*[-–—:]\s*/)[0],
+    ...S.searchNameVariants(name)].map(strTrim)));
 }
 // Confiança de que o item da loja é o mesmo jogo (0..1), mesma régua do
 // pickSteamSearchMatch: exato/sem-espaços = 1, sigla (ZZZ) = 0.95,
@@ -69,10 +63,9 @@ function nameMatchScore(name, candidate) {
   if (!target || !cand) return 0;
   const flat = s => s.replace(/ /g, '');
   if (cand === target || flat(cand) === flat(target)) return 1;
-  const initials = s => s.split(' ').filter(Boolean)
-    .map(w => (/^\d+$/.test(w) ? w : w[0])).join('');
   if (flat(target).length >= 3
-    && (initials(cand) === flat(target) || initials(target) === flat(cand))) return 0.95;
+    && (nameInitials(cand) === flat(target)
+      || nameInitials(target) === flat(cand))) return 0.95;
   if (cand.startsWith(target) || target.startsWith(cand)
     || flat(cand).startsWith(flat(target)) || flat(target).startsWith(flat(cand))) return 0.9;
   const a = new Set(target.split(' ')), b = new Set(cand.split(' '));
@@ -97,12 +90,12 @@ function normalizeArtUrl(url) {
 function extractUrlDims(url) {
   const u = str(url);
   let m = u.match(/(?:^|[^0-9])(\d{2,5})x(\d{2,5})(?:[^0-9]|$)/);
-  if (m) return { width: Number(m[1]), height: Number(m[2]) };
+  if (m) return { width: num(m[1]), height: num(m[2]) };
   m = u.match(/w[_=](\d{2,5})[,&].*?h[_=](\d{2,5})/i)
     || u.match(/[?&](?:width|w)=(\d{2,5}).*?[?&](?:height|h)=(\d{2,5})/i);
-  if (m) return { width: Number(m[1]), height: Number(m[2]) };
+  if (m) return { width: num(m[1]), height: num(m[2]) };
   m = u.match(/_(\d{3,5})x(?:[/?#.]|$)/);
-  if (m) return { width: Number(m[1]), height: 0 };
+  if (m) return { width: num(m[1]), height: 0 };
   return { width: 0, height: 0 };
 }
 // Proporção/tamanho mínimos por tipo. Dimensão desconhecida não reprova
@@ -135,8 +128,8 @@ function validateArtCandidate(cand, kind) {
     : base;
   const pathOnly = url.split(/[?#]/)[0];
   const fromUrl = extractUrlDims(url);
-  const width = Number(cand && cand.width) || fromUrl.width;
-  const height = Number(cand && cand.height) || fromUrl.height;
+  const width = num(cand && cand.width) || fromUrl.width;
+  const height = num(cand && cand.height) || fromUrl.height;
   const ratio = width && height ? width / height : 0;
   // CDN de loja às vezes serve imagem sem extensão no caminho.
   const ok = /^https:\/\/[^\s]+$/i.test(url) && bool(host)
@@ -176,15 +169,15 @@ function scoreArtCandidate(cand, kind, name) {
 function pickArtUrls(candidates, kind, name, limit = 6) {
   const seen = new Set();
   return (candidates || [])
-    .map(c => ({ url: normalizeArtUrl(typeof c === 'string' ? c : c && c.url),
-      score: scoreArtCandidate(typeof c === 'string' ? { url: c } : c, kind, name) }))
+    .map(c => ({ url: normalizeArtUrl(isStr(c) ? c : c && c.url),
+      score: scoreArtCandidate(isStr(c) ? { url: c } : c, kind, name) }))
     .filter(c => c.url && c.score > -Infinity && !seen.has(c.url) && seen.add(c.url))
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
     .map(c => c.url);
 }
 function emptyArt() {
-  return Object.fromEntries(ART_KINDS.map(k => [k, []]));
+  return fromEntries(ART_KINDS.map(k => [k, []]));
 }
 // Mescla artes de fontes em ordem de prioridade: URL da fonte anterior
 // fica na frente; a seguinte só acrescenta reserva p/ o fallback.
@@ -201,7 +194,7 @@ function mergeArtCandidates(base, extra) {
 }
 function artCompleteness(art) {
   const has = k => bool(art && art[k] && art[k].length);
-  return { ...Object.fromEntries(ART_KINDS.map(k => [k, has(k)])),
+  return { ...fromEntries(ART_KINDS.map(k => [k, has(k)])),
     complete: has('cover') && has('icon') && has('hero'),
     any: ART_KINDS.some(has) };
 }
@@ -225,7 +218,7 @@ function bestOf(list, name, titleOf, build) {
 // de fonte não-Steam (kindSources, registrado no absorb; resultado
 // montado à mão sem kindSources cai p/ a lista geral de fontes).
 function hasProvenArt(result, kind) {
-  if (!result || typeof result !== 'object') return false;
+  if (!isObj(result)) return false;
   const art = result.art || {};
   const urls = (kind ? art[kind] : art.cover) || [];
   if (G.hasHashedArtUrl(result.steamKnownArt || {})) return true;
@@ -248,16 +241,16 @@ function artResultComplete(result) {
 // DieselStoreFrontWide = banner largo, DieselGameBoxLogo = logo).
 const EPIC_GRAPHQL_URL = 'https://store.epicgames.com/graphql';
 // País/idioma/contagem fixos na query (a query viaja no pacote).
-const EPIC_SEARCH_QUERY = 'query q($k:String!){Catalog{searchStore(keywords:$k,count:8,category:"games/edition/base|bundles/games",country:"BR",locale:"pt-BR",sortBy:"relevancy"){elements{title id namespace offerType keyImages{type url} categories{path} productSlug urlSlug}}}}';
+const EPIC_SEARCH_QUERY = 'query($k:String!){Catalog{searchStore(keywords:$k,count:8,category:"games/edition/base|bundles/games",country:"BR",locale:"pt-BR",sortBy:"relevancy"){elements{title id namespace offerType keyImages{type url} categories{path} productSlug urlSlug}}}}';
 function epicGraphqlSearchRequest(name) {
   return {
     url: EPIC_GRAPHQL_URL, method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query: EPIC_SEARCH_QUERY,
+    body: jsonStr({ query: EPIC_SEARCH_QUERY,
       variables: { k: cleanArtSearchName(name) } }),
   };
 }
-const EPIC_IMAGE_KINDS = Object.fromEntries(
+const EPIC_IMAGE_KINDS = fromEntries(
   ('cover:DieselGameBoxTall OfferImageTall Thumbnail'
   + '|icon:Thumbnail DieselGameBoxTall OfferImageTall'
   + '|hero:DieselStoreFrontWide OfferImageWide Featured DieselGameBox'
@@ -268,26 +261,29 @@ const EPIC_IMAGE_KINDS = Object.fromEntries(
 function epicKeyImagesToArt(keyImages, name) {
   const art = emptyArt();
   for (const kind of ART_KINDS) {
-    const cands = [];
-    for (const type of EPIC_IMAGE_KINDS[kind]) {
-      for (const img of keyImages || []) {
-        if (img && img.type === type && img.url) cands.push({ url: img.url });
-      }
-    }
+    const cands = EPIC_IMAGE_KINDS[kind].flatMap(type =>
+      (keyImages || []).filter(img => img && img.type === type && img.url)
+        .map(img => ({ url: img.url })));
     art[kind] = pickArtUrls(cands, kind, name);
   }
   return art;
 }
-function parseEpicGraphqlSearch(json, name) {
+// Elementos do searchStore Epic + filtro DLC/add-on (arte e catálogo).
+function epicSearchElements(json) {
   const elements = json && json.data && json.data.Catalog
     && json.data.Catalog.searchStore && json.data.Catalog.searchStore.elements;
-  if (!Array.isArray(elements)) return null;
-  return bestOf(elements, name, el => {
-    if (!el || !el.title) return '';
-    const cats = (el.categories || []).map(c => str(c.path));
-    return cats.some(c => /^(addons|dlc)/.test(c))
-      || /^(ADD_ON|DLC)$/i.test(str(el.offerType)) ? '' : el.title;
-  }, (el, score) => {
+  return isArr(elements) ? elements : null;
+}
+function isEpicDlcElement(el) {
+  const cats = (el.categories || []).map(c => str(c.path));
+  return cats.some(c => /^(addons|dlc)/.test(c))
+    || /^(ADD_ON|DLC)$/i.test(str(el.offerType));
+}
+function parseEpicGraphqlSearch(json, name) {
+  const elements = epicSearchElements(json);
+  if (!elements) return null;
+  return bestOf(elements, name, el =>
+    (!el || !el.title || isEpicDlcElement(el)) ? '' : el.title, (el, score) => {
     const art = epicKeyImagesToArt(el.keyImages, name);
     return artCompleteness(art).any ? { source: 'epic', score, name: el.title,
       namespace: str(el.namespace), catalogItemId: str(el.id),
@@ -305,9 +301,8 @@ function gogCatalogUrl(name, opts = {}) {
     + `&order=desc%3Ascore&productType=in%3Agame&query=${q}`;
 }
 function gogProductToArt(p, name) {
-  const shot = (p.screenshots || [])
-    .map(u => str(u).replace('_{formatter}', ''))
-    .filter(Boolean).map(url => ({ url }));
+  const shot = compactList((p.screenshots || [])
+    .map(u => str(u).replace('_{formatter}', ''))).map(url => ({ url }));
   const byKind = {
     cover: [p.coverVertical], icon: [p.logo, p.coverVertical],
     hero: [p.galaxyBackgroundImage, p.coverHorizontal],
@@ -322,7 +317,7 @@ function gogProductToArt(p, name) {
 }
 function parseGogCatalog(json, name) {
   const products = json && (json.products || json._embedded && json._embedded.products);
-  if (!Array.isArray(products)) return null;
+  if (!isArr(products)) return null;
   return bestOf(products, name,
     p => p && p.title && (!p.productType || p.productType === 'game') ? p.title : '',
     (p, score) => gogResult(p, gogProductToArt(p, name), score));
@@ -346,18 +341,18 @@ function wikipediaSearchUrl(name) {
 }
 function parseWikipediaSearch(json, name) {
   const pages = json && json.query && json.query.pages;
-  if (!pages || typeof pages !== 'object') return null;
-  const list = (Array.isArray(pages) ? pages : values(pages))
+  if (!isObj(pages)) return null;
+  const list = (isArr(pages) ? pages : values(pages))
     .filter(p => p && p.title)
     .sort((a, b) => (a.index || 99) - (b.index || 99));
   return bestOf(list, name,
-    page => String(page.title)
+    page => txt(page.title)
       .replace(/\s*\((?:video game|computer game|game)\)\s*$/i, '').trim(),
     (page, score, title) => {
       const cands = [page.original, page.thumbnail]
         .filter(img => img && img.source)
-        .map(img => ({ url: img.source, width: Number(img.width) || 0,
-          height: Number(img.height) || 0, title: page.title }));
+        .map(img => ({ url: img.source, width: num(img.width) || 0,
+          height: num(img.height) || 0, title: page.title }));
       if (!cands.length) return null;
       // Capa retrato também serve de ícone (régua confiável aceita);
       // imagem larga vira hero/header em vez de capa cortada.
@@ -376,7 +371,7 @@ function parseWikipediaSearch(json, name) {
 // Aceita também retorno cru (json direto) p/ facilitar teste/uso futuro.
 async function callFetchJson(fetchJson, url, opts, timeoutMs) {
   const res = await fetchJson(url, opts || {}, timeoutMs || 8000);
-  if (res && typeof res === 'object' && ('ok' in res || 'json' in res || 'text' in res)) {
+  if (isObj(res) && ('ok' in res || 'json' in res || 'text' in res)) {
     return { ok: res.ok !== false, status: res.status || 0,
       json: res.json ?? null, text: res.text || '' };
   }
@@ -529,9 +524,7 @@ function artCacheEntryV3(result, now = nowMs()) {
   return {
     v: 3, appid: result.appid || '', name: result.cleanName || result.name || '',
     source: (result.sources || [])[0] || '', sources: result.sources || [],
-    tinyImage: known.tinyImage || '', headerImage: known.headerImage || '',
-    capsuleImage: known.capsuleImage || '',
-    capsuleImageV5: known.capsuleImageV5 || '', iconUrl: known.iconUrl || '',
+    ...pick(known, KNOWN_ART),
     // Recalcula: resultado só com chute Steam grava complete=false,
     // mesmo que quem chamou tenha marcado complete pela lista cheia.
     art: result.art, complete: artResultComplete(result), at: now,
@@ -542,7 +535,7 @@ function artMissEntry(now = nowMs(), ttlMs = ART_MISS_TTL_MS) {
 }
 // Entrada do cache v3 -> campos do jogo, ou null sem arte.
 function artFromCacheEntry(entry) {
-  if (!entry || typeof entry !== 'object') return null;
+  if (!isObj(entry)) return null;
   return entry.art && artCompleteness(entry.art).any
     ? { appid: entry.appid || '', ...artFields(entry.art) } : null;
 }
@@ -573,4 +566,5 @@ module.exports = {
   gogCatalogUrl, parseGogCatalog,
   wikipediaSearchUrl, parseWikipediaSearch,
   findGameArt, artCacheEntryV3, artMissEntry, artFromCacheEntry, applyArtToGame,
+  epicSearchElements, isEpicDlcElement, bestOf,
 };
