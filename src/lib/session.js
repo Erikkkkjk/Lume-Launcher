@@ -26,7 +26,7 @@
 // ou real no formato do CIM: [{ProcessId, Name, ExecutablePath,
 // ParentProcessId?, CreationDate?}] (tasklist sem caminho também serve).
 const path = require('path');
-const { lower, strTrim, str, nowMs, winBase, jsonParse, max, round, isFn, bool, fin, exeSet } = require('./text');
+const { lower, strTrim, str, nowMs, winBase, jsonParse, max, round, isFn, bool, fin, exeSet, num, txt, isArr, fromEntries, isObj, compactList, pick } = require('./text');
 
 // ---------- normalização ----------
 const normPath = p => str(p).replace(/\//g, '\\').toLowerCase();
@@ -36,29 +36,29 @@ const dirPrefix = dir => (dir ? normPath(dir).replace(/\\+$/, '') + '\\' : '');
 function parseStartedAtMs(value) {
   if (value == null || value === '') return null;
   if (typeof value === 'number' && fin(value)) return value;
-  const text = String(value);
+  const text = txt(value);
   const dotNet = text.match(/\/Date\((-?\d+)(?:[+-]\d+)?\)\//); // ConvertTo-Json do PS 5.1
-  if (dotNet) return Number(dotNet[1]);
+  if (dotNet) return num(dotNet[1]);
   const parsed = Date.parse(text);
   return fin(parsed) ? parsed : null;
 }
 // Aceita CIM (ProcessId/Name/ExecutablePath), tasklist e variantes
 // camelCase, p/ o main não precisar traduzir nada antes de chamar.
 function normalizeProcess(p) {
-  if (!p || typeof p !== 'object') return null;
-  const pid = Number(p.ProcessId ?? p.processId ?? p.pid ?? p.PID);
-  const name = String(p.Name ?? p.name ?? '').trim();
+  if (!isObj(p)) return null;
+  const pid = num(p.ProcessId ?? p.processId ?? p.pid ?? p.PID);
+  const name = txt(p.Name ?? p.name ?? '').trim();
   if (!fin(pid) && !name) return null;
   return {
     pid: fin(pid) ? pid : null,
     name,
-    executablePath: String(p.ExecutablePath ?? p.executablePath ?? p.path ?? ''),
-    parentPid: Number(p.ParentProcessId ?? p.parentProcessId ?? p.parentPid) || null,
+    executablePath: txt(p.ExecutablePath ?? p.executablePath ?? p.path ?? ''),
+    parentPid: num(p.ParentProcessId ?? p.parentProcessId ?? p.parentPid) || null,
     startedAtMs: parseStartedAtMs(p.CreationDate ?? p.creationDate ?? p.startedAtMs ?? p.startedAt),
     raw: p,
   };
 }
-const normalizeList = procs => (procs || []).map(normalizeProcess).filter(Boolean);
+const normalizeList = procs => compactList((procs || []).map(normalizeProcess));
 
 // O próprio launcher/overlay e o PresentMon NUNCA são o jogo (sessão não
 // pode contar tempo/FPS do Lume nem do medidor).
@@ -115,7 +115,7 @@ function deriveKnownNames({ executable, processName, knownNames, gameName, insta
 }
 function gameNameTokens({ gameName, installLocation, executable } = {}) {
   const tokens = new Set();
-  const stem = executable ? winBase(String(executable)).replace(/\.exe$/i, '') : '';
+  const stem = executable ? winBase(txt(executable)).replace(/\.exe$/i, '') : '';
   const folder = installLocation ? winBase(normPath(installLocation).replace(/\\+$/, '')) : '';
   for (const label of [gameName, folder, stem]) {
     const token = compact(label);
@@ -134,15 +134,15 @@ function snapshotPids(procs) {
 function toPidSet(baseline) {
   if (baseline == null) return null;
   if (baseline instanceof Set) return baseline;
-  if (Array.isArray(baseline)) {
+  if (isArr(baseline)) {
     if (baseline.length && typeof baseline[0] === 'object') return snapshotPids(baseline);
-    return new Set(baseline.map(Number).filter(Number.isFinite));
+    return new Set(baseline.map(num).filter(fin));
   }
-  if (typeof baseline === 'object' && Array.isArray(baseline.pids)) return toPidSet(baseline.pids);
+  if (typeof baseline === 'object' && isArr(baseline.pids)) return toPidSet(baseline.pids);
   return null;
 }
 
-const SIGNAL_LABELS = Object.fromEntries(
+const SIGNAL_LABELS = fromEntries(
   ('exact-executable=executável certo|inside-install=na pasta do jogo'
   + '|known-name=nome conhecido|new-after-launch=novo após o clique'
   + '|started-after-launch=iniciado após o clique|foreground=em primeiro plano'
@@ -170,25 +170,25 @@ function detectGameProcess(procs, opts = {}) {
   const list = normalizeList(procs).filter(p => !isOwnProcess(p.raw));
   const byPid = new Map(list.filter(p => p.pid != null).map(p => [p.pid, p]));
   const baseline = toPidSet(opts.baseline ?? opts.baselinePids);
-  const currentPid = Number(opts.currentPid ?? opts.pid) || null;
-  const explicitPid = Number(opts.explicitPid) || null;
+  const currentPid = num(opts.currentPid ?? opts.pid) || null;
+  const explicitPid = num(opts.explicitPid) || null;
   const fg = opts.foregroundProcess ?? opts.foreground ?? opts.foregroundPid;
-  const foregroundPid = Number(
-    fg && typeof fg === 'object' ? (fg.pid ?? fg.ProcessId ?? fg.processId) : fg) || null;
-  const launchedAtRaw = Number(opts.launchedAt ?? opts.startedAt);
+  const foregroundPid = num(
+    isObj(fg) ? (fg.pid ?? fg.ProcessId ?? fg.processId) : fg) || null;
+  const launchedAtRaw = num(opts.launchedAt ?? opts.startedAt);
   const launchedAt = fin(launchedAtRaw) ? launchedAtRaw : null;
-  const installDirs = [opts.installLocation, ...(opts.installLocations || [])].filter(Boolean);
+  const installDirs = compactList([opts.installLocation, ...(opts.installLocations || [])]);
   // Pasta genérica demais (raiz do disco, steamapps\common, Program
   // Files) casaria qualquer processo: não serve como sinal "dentro".
   const usableDir = dir => {
     const norm = normPath(dir).replace(/\\+$/, '');
-    const parts = norm.split('\\').filter(Boolean);
+    const parts = compactList(norm.split('\\'));
     if (parts.length < 2) return false;
     if (/\\steamapps\\common$/.test(norm)) return false;
     if (/^[a-z]:\\(program files( \(x86\))?|windows|users)$/.test(norm)) return false;
     return true;
   };
-  const prefixes = installDirs.filter(usableDir).map(dirPrefix).filter(Boolean);
+  const prefixes = compactList(installDirs.filter(usableDir).map(dirPrefix));
   const exactExe = normPath(opts.executable);
   const knownNames = new Set(deriveKnownNames(opts));
   // Nome afirmado pelo chamador (manifesto/processName) vale mais que
@@ -215,15 +215,15 @@ function detectGameProcess(procs, opts = {}) {
     p.foreground = bool(foregroundPid && p.pid === foregroundPid);
     p.pathMentions = bool(exePath && !p.inside
       && tokens.some(t => compact(exePath).includes(t)));
-    if (p.exact) p.signals.push('exact-executable');
-    if (p.inside) p.signals.push('inside-install');
-    if (p.knownName) p.signals.push('known-name');
-    if (p.isNew) p.signals.push('new-after-launch');
-    if (p.startedAfter && !p.isNew) p.signals.push('started-after-launch');
-    if (p.foreground) p.signals.push('foreground');
-    if (p.pathMentions) p.signals.push('path-mentions-game');
-    if (currentPid && p.pid === currentPid) p.signals.push('current-pid');
-    if (explicitPid && p.pid === explicitPid) p.signals.push('explicit-pid');
+    for (const [flag, signal] of [[p.exact, 'exact-executable'],
+      [p.inside, 'inside-install'], [p.knownName, 'known-name'],
+      [p.isNew, 'new-after-launch'],
+      [p.startedAfter && !p.isNew, 'started-after-launch'],
+      [p.foreground, 'foreground'], [p.pathMentions, 'path-mentions-game'],
+      [currentPid && p.pid === currentPid, 'current-pid'],
+      [explicitPid && p.pid === explicitPid, 'explicit-pid']]) {
+      if (flag) p.signals.push(signal);
+    }
   }
   // Pai relacionado: sobe a árvore (até 6 níveis) procurando loja,
   // processo dentro da pasta, ajudante da pasta ou o PID acompanhado.
@@ -248,15 +248,10 @@ function detectGameProcess(procs, opts = {}) {
 
   const scoreOf = p => {
     let score = 0;
-    if (p.exact) score += 100;
-    if (p.inside) score += 60;
-    if (p.knownName) score += 45;
-    if (p.explicitName) score += 25;
-    if (p.foreground) score += 40;
-    if (p.pathMentions) score += 35;
-    if (p.parentRelated) score += 30;
-    if (p.isNew) score += 25;
-    if (p.startedAfter && !p.isNew) score += 15;
+    for (const [flag, pts] of [[p.exact, 100], [p.inside, 60],
+      [p.knownName, 45], [p.explicitName, 25], [p.foreground, 40],
+      [p.pathMentions, 35], [p.parentRelated, 30], [p.isNew, 25],
+      [p.startedAfter && !p.isNew, 15]]) if (flag) score += pts;
     if (currentPid && p.pid === currentPid && !p.isHelper) score += 20; // gruda no atual
     // PID explícito (stub lançado direto) só garante o limiar: um jogo
     // de verdade com sinais melhores tem que conseguir tomar o lugar.
@@ -297,13 +292,13 @@ function detectGameProcess(procs, opts = {}) {
     || list.some(p => p.inside || (p.knownName && !p.isNoise));
   let aliveReason = '';
   if (main) aliveReason = describeSignals(main.signals);
-  else if (helperStrong) aliveReason = 'ajudante/anticheat surgiu no lançamento';
-  else if (explicitAlive) aliveReason = 'processo lançado pelo launcher rodando';
-  else if (aliveWeak) aliveReason = 'processo da pasta do jogo rodando';
+  else if (helperStrong) aliveReason = 'ajudante/anticheat ativo';
+  else if (explicitAlive) aliveReason = 'processo lançado rodando';
+  else if (aliveWeak) aliveReason = 'processo do jogo rodando';
 
   const candidateView = p => ({
-    pid: p.pid, name: p.name, executablePath: p.executablePath,
-    score: p.score, signals: [...p.signals], isHelper: p.isHelper, helperKind: p.helperKind,
+    ...pick(p, 'pid name executablePath score isHelper helperKind', v => v),
+    signals: [...p.signals],
   });
   return {
     process: main ? main.raw : null,
@@ -333,7 +328,7 @@ function parseTasklistCsv(text) {
   const out = [];
   for (const line of str(text).split(/\r?\n/)) {
     const m = line.match(/^"((?:[^"]|"")+?)","(\d+)"/);
-    if (m) out.push({ Name: m[1].replace(/""/g, '"'), ProcessId: Number(m[2]), ExecutablePath: '' });
+    if (m) out.push({ Name: m[1].replace(/""/g, '"'), ProcessId: num(m[2]), ExecutablePath: '' });
   }
   return out;
 }
@@ -344,29 +339,19 @@ function parseTasklistCsv(text) {
 // GetForegroundWindow pode falhar (sessão sem desktop): foregroundPid=0
 // e a detecção segue sem esse sinal.
 function buildProcessListScript({ includeForeground = true } = {}) {
-  const lines = [
-    "$ErrorActionPreference = 'SilentlyContinue'",
-    '$f = 0',
-  ];
-  if (includeForeground) {
-    lines.push(
-      'try {',
-      "Add-Type -TypeDefinition @'",
-      'using System;using System.Runtime.InteropServices;',
-      'public static class F{[DllImport[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();'
-      + '[DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);}',
-      "'@",
-      '$h=[F]::GetForegroundWindow()',
-      'if($h -ne [IntPtr]::Zero){[uint32]$p=0;[void][F]::GetWindowThreadProcessId($h,[ref]$p);$f=[int]$p}',
-      '}catch{$f=0}',
-    );
-  }
-  lines.push(
-    '$pr = @(gcim Win32_Process | select ProcessId,Name,ExecutablePath,ParentProcessId,CreationDate)',
-    '[pscustomobject]@{foregroundPid=$f;processes=$pr}|ConvertTo-Json -Compress -Depth 4',
-    '',
-  );
-  return lines.join('\r\n');
+  const fg = includeForeground ? `try {
+Add-Type @'
+using System;using System.Runtime.InteropServices;
+public static class F{[DllImport[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();[DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);}
+'@
+$h=[F]::GetForegroundWindow()
+if($h -ne [IntPtr]::Zero){[uint32]$p=0;[void][F]::GetWindowThreadProcessId($h,[ref]$p);$f=[int]$p}
+}catch{$f=0}
+` : '';
+  return `$ErrorActionPreference='SilentlyContinue';$f=0
+${fg}$pr=@(gcim Win32_Process|select ProcessId,Name,ExecutablePath,ParentProcessId,CreationDate)
+[pscustomobject]@{foregroundPid=$f;processes=$pr}|ConvertTo-Json -Compress -Depth 4
+`.replace(/\n/g, '\r\n');
 }
 function buildProcessListCommand(options = {}) {
   const script = buildProcessListScript(options);
@@ -381,20 +366,21 @@ function buildProcessListCommand(options = {}) {
 // lixo/vazio. known=false = "não sabemos" (listagem falhou): a sessão
 // NÃO pode encerrar nem virar notfound por isso.
 function parseProcessListOutput(text) {
+  const empty = { processes: [], foregroundPid: null, known: false };
   const raw = strTrim(text);
-  if (!raw) return { processes: [], foregroundPid: null, known: false };
+  if (!raw) return empty;
   let value;
-  try { value = jsonParse(raw); } catch { return { processes: [], foregroundPid: null, known: false }; }
-  if (Array.isArray(value)) {
+  try { value = jsonParse(raw); } catch { return empty; }
+  if (isArr(value)) {
     return { processes: value, foregroundPid: null, known: value.length > 0 };
   }
-  if (value && typeof value === 'object') {
-    const processes = Array.isArray(value.processes) ? value.processes
+  if (isObj(value)) {
+    const processes = isArr(value.processes) ? value.processes
       : value.processes ? [value.processes] : [];
-    const foregroundPid = Number(value.foregroundPid) || null;
+    const foregroundPid = num(value.foregroundPid) || null;
     return { processes, foregroundPid, known: processes.length > 0 };
   }
-  return { processes: [], foregroundPid: null, known: false };
+  return empty;
 }
 // ---------- controlador de sessão (v0.4.5) ----------
 // Junta detecção + contagem + gravação incremental + troca de PID.
@@ -419,8 +405,8 @@ function parseProcessListOutput(text) {
 // objeto que update() devolve; exceção em callback não mata a sessão
 // (fica em result.callbackError).
 function createSessionController(opts = {}) {
-  const startedAt = fin(Number(opts.startedAt)) && opts.startedAt != null
-    ? Number(opts.startedAt) : nowMs();
+  const startedAt = fin(num(opts.startedAt)) && opts.startedAt != null
+    ? num(opts.startedAt) : nowMs();
   const notFoundMs = opts.notFoundMs ?? 180000;
   const missMs = opts.missMs ?? 6000;
   const missLimit = opts.missLimit ?? 3;
@@ -440,7 +426,7 @@ function createSessionController(opts = {}) {
     launchedAt: startedAt,
   };
   let baseline = toPidSet(opts.baseline ?? opts.baselinePids);
-  let explicitPid = Number(opts.knownPid ?? opts.explicitPid) || null;
+  let explicitPid = num(opts.knownPid ?? opts.explicitPid) || null;
   let confirmedAt = null;
   let mainPid = explicitPid;
   let mainName = '';
@@ -516,7 +502,7 @@ function createSessionController(opts = {}) {
           if (cb === opts.onEvent) cb({ type, ...result });
           else cb(result);
         } catch (e) {
-          result.callbackError = String((e && e.message) || e);
+          result.callbackError = txt((e && e.message) || e);
         }
       }
     }
@@ -540,7 +526,7 @@ function createSessionController(opts = {}) {
     const arg = typeof input === 'number'
       ? { ...(maybeOpts || {}), now: input, processes: maybeProcs }
       : input;
-    const now = arg.now != null && fin(Number(arg.now)) ? Number(arg.now) : nowMs();
+    const now = arg.now != null && fin(num(arg.now)) ? num(arg.now) : nowMs();
     const processes = arg.processes ?? arg.procs ?? null;
     const known = arg.known === true ? true
       : arg.known === false || !processes || processes.length === 0 ? false : true;
@@ -643,7 +629,7 @@ function createSessionController(opts = {}) {
       return bool(baseline);
     },
     noteKnownPid(pid, now = nowMs()) {
-      const n = Number(pid) || null;
+      const n = num(pid) || null;
       if (!n || ended) return false;
       explicitPid = n;
       if (!mainPid) mainPid = n;
@@ -671,18 +657,14 @@ function describeSessionState(result) {
   }
   if (result.state === 'ended' || result.state === 'replaced') return 'Sessão encerrada.';
   if (result.state === 'waiting') {
-    if (detection.helpers && detection.helpers.length) {
-      return 'Launcher/anticheat detectado. Aguardando o processo…';
-    }
-    if (detection.candidates && detection.candidates.length) {
-      return 'Aguardando o processo do jogo…';
-    }
-    return 'Aguardando o processo aparecer…';
+    return detection.helpers && detection.helpers.length
+      ? 'Launcher/anticheat ativo. Aguardando o processo…'
+      : 'Aguardando o processo…';
   }
   if (result.mainMissing || !result.pid) {
-    return 'Jogo em sessão (ajudante/anticheat ativo). Aguardando o processo…';
+    return 'Em sessão (ajudante/anticheat ativo). Aguardando…';
   }
-  return 'Jogo detectado. Medindo FPS…';
+  return 'Detectado. Medindo FPS…';
 }
 
 module.exports = {
@@ -698,5 +680,5 @@ module.exports = {
   normalizeProcess,
   createSessionController,
   describeSessionState,
-  SIGNAL_LABELS,
+  SIGNAL_LABELS, normPath,
 };
