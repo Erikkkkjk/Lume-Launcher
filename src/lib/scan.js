@@ -14,14 +14,13 @@
 // SUBSTITUI os resultados antigos (replaceScanGames).
 const fs = require('fs');
 const path = require('path');
-const { str, lower: lowerOf, lowerTrim, strTrim, asArray, direntName, uniqueCI, listDirSafe, blankArt, numericAppid, winJoin, winBase, winDir, jsonParse, min, max, isFn, compactList, fillEmptyFields, ART_FIELDS, bool, unique, keys, values, entries } = require('./text');
+const { str, lower: lowerOf, lowerTrim, strTrim, asArray, direntName, uniqueCI, listDirSafe, blankArt, numericAppid, winJoin, winBase, winDir, jsonParse, min, max, isFn, compactList, fillEmptyFields, ART_FIELDS, bool, unique, keys, values, entries, num, txt, isArr, isObj, isStr, squash, squashTrim, byName, byStr, extractBalancedJson, nameInitials } = require('./text');
 
 function normalizeName(name) {
-  return lowerOf(name)
+  return squashTrim(lowerOf(name)
     .replace(/[™®©]/g, '').replace(/&/g, ' and ')
     .replace(/\([^)]*\)/g, ' ').replace(/[^a-z0-9]+/g, ' ')
-    .replace(/\b(game of the year|goty|definitive|complete|ultimate|deluxe|gold|special|enhanced|remastered)? ?edition\b/g, ' ')
-    .replace(/\s+/g, ' ').trim();
+    .replace(/\b(game of the year|goty|definitive|complete|ultimate|deluxe|gold|special|enhanced|remastered)? ?edition\b/g, ' '));
 }
 // Programas que não são jogos (nome no registro/pasta). Fronteiras de palavra
 // importam: "SteamWorld Dig", "Assassin's Creed Unity/Origins" e "Driver: San
@@ -94,7 +93,7 @@ const NOT_GAME_EXCEPTIONS = /^(steamworld|wallpaperengine|gamedevtycoon|botanicu
 function isNotGameName(name) {
   const raw = strTrim(name).replace(/\.exe$/i, '');
   if (!raw) return false;
-  const spaced = raw.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const spaced = squashTrim(raw.replace(/[-_]+/g, ' '));
   const cleaned = cleanGameFolderName(spaced);
   const flat = normalizeName(cleaned).replace(/ /g, '');
   if (NOT_GAME_EXCEPTIONS.test(flat)) return false;
@@ -109,7 +108,7 @@ const BAD_EXE = new RegExp(`${HARD_BAD_EXE.source}|${SOFT_BAD_EXE.source}`, 'i')
 function isBadExe(name) { return BAD_EXE.test(str(name)); }
 
 function cleanDisplayName(name) {
-  return str(name).replace(/\s+v?\d+(\.\d+){1,3}\s*$/i, '').replace(/\s+/g, ' ').trim();
+  return squashTrim(str(name).replace(/\s+v?\d+(\.\d+){1,3}\s*$/i, ''));
 }
 // Nome limpo da pasta/exe de jogo baixado: tira tags de repack/grupo,
 // versão, separadores e separa CamelCase ("MoonSweepers" -> "Moon
@@ -123,7 +122,7 @@ function cleanGameFolderName(name) {
   s = s.replace(/([a-z])([A-Z])/g, '$1 $2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .replace(/([a-zA-Z])(\d)/g, '$1 $2').replace(/(\d)([a-zA-Z])/g, '$1 $2');
-  s = s.replace(/\s+/g, ' ').trim();
+  s = squashTrim(s);
   return cleanDisplayName(s) || strTrim(name);
 }
 // Variantes p/ buscar arte/appid pelo nome, da mais limpa à crua.
@@ -132,7 +131,7 @@ function searchNameVariants(name) {
   const add = v => { const s = strTrim(v); if (s && !out.some(x => x.toLowerCase() === s.toLowerCase())) out.push(s); };
   add(cleanGameFolderName(name));
   add(cleanDisplayName(name));
-  add(str(name).replace(/[_.-]+/g, ' ').replace(/\s+/g, ' '));
+  add(squash(str(name).replace(/[_.-]+/g, ' ')));
   add(name);
   return out;
 }
@@ -190,7 +189,7 @@ function pickExe(files, gameName, opts = {}) {
       // penalidade. Subpasta com nome próprio penaliza (provável outro
       // programa/jogo dentro da pasta).
       const rel = str(f.rel);
-      const relDirs = rel.split('\\').slice(0, -1).filter(Boolean);
+      const relDirs = compactList(rel.split('\\').slice(0, -1));
       if (relDirs.length && !relDirs.every(d => isGenericFolderName(d)
         || /^(content|paks)$/i.test(d))) score -= 15;
       return { ...f, score, nameMatch };
@@ -216,9 +215,6 @@ function isBadFolder(name) {
 // que a busca já traz (tiny_image/header_image): em jogo pós-migração da
 // CDN (ex.: ZZZ, appid 4162040) a arte vive num caminho com hash que só
 // aparece nessas URLs — o appid sozinho não monta a capa.
-function nameInitials(normalized) {
-  return normalized.split(' ').filter(Boolean).map(w => (/^\d+$/.test(w) ? w : w[0])).join('');
-}
 function pickSteamSearchMatch(name, items) {
   const target = normalizeName(cleanGameFolderName(name));
   if (!target) return null;
@@ -230,22 +226,23 @@ function pickSteamSearchMatch(name, items) {
     const cand = normalizeName(item.name);
     if (!cand) continue;
     let score = 0;
+    const candFlat = cand.replace(/ /g, '');
     // "moonsweepers" (pasta) == "Moon Sweepers" (loja): sem espaços.
-    if (cand === target || cand.replace(/ /g, '') === targetFlat) score = 1;
-    else if (nameInitials(cand) === target.replace(/ /g, '')
-      || nameInitials(target) === cand.replace(/ /g, '')) {
+    if (cand === target || candFlat === targetFlat) score = 1;
+    else if (nameInitials(cand) === targetFlat
+      || nameInitials(target) === candFlat) {
       // Sigla só vale com 3+ caracteres ("zzz"); "go" casaria com qualquer um.
-      if (target.replace(/ /g, '').length >= 3) score = 0.95;
+      if (targetFlat.length >= 3) score = 0.95;
     } else if (cand.startsWith(target) || target.startsWith(cand)
-      || cand.replace(/ /g, '').startsWith(targetFlat)
-      || targetFlat.startsWith(cand.replace(/ /g, ''))) score = 0.9;
+      || candFlat.startsWith(targetFlat)
+      || targetFlat.startsWith(candFlat)) score = 0.9;
     else {
       const a = new Set(target.split(' ')), b = new Set(cand.split(' '));
       const hit = [...a].filter(w => b.has(w)).length;
       score = hit / max(a.size, b.size);
     }
     if (!best || score > best.score) {
-      best = { appid: String(item.id), name: item.name, score, type: 'app', isDlc: false,
+      best = { appid: txt(item.id), name: item.name, score, type: 'app', isDlc: false,
         tinyImage: item.tiny_image || item.tinyImage || '',
         headerImage: item.header_image || item.headerImage || '',
         capsuleImage: item.capsule_image || item.capsuleImage || '' };
@@ -273,12 +270,12 @@ function isGenericFolderName(name) {
   return GENERIC_FOLDER.test(strTrim(name));
 }
 function isExcludedScanPath(p, env = {}) {
-  const segs = str(p).split(/[\\/]+/).filter(Boolean);
+  const segs = compactList(str(p).split(/[\\/]+/));
   if (!segs.length) return true;
-  const lower = segs.map(s => s.toLowerCase());
+  const lower = segs.map(lowerOf);
   // Perfil do usuário: só Games/Jogos dentro dele (Users genérico, não).
-  const profile = str(env.USERPROFILE).split(/[\\/]+/).filter(Boolean)
-    .map(s => s.toLowerCase());
+  const profile = compactList(str(env.USERPROFILE).split(/[\\/]+/))
+    .map(lowerOf);
   if (profile.length && profile.every((s, i) => lower[i] === s)) {
     const rest = lower.slice(profile.length);
     return !(rest.length >= 2 && /^(games|jogos)$/.test(rest[0]));
@@ -349,7 +346,7 @@ function scoreGameFolder({ folderName, files = [], dirs = [], parentName = '',
   // exe escolhido mora fundo e casa com uma subpasta, não com esta —
   // esta pasta é mãe/categoria, não o jogo. Sem isto, a varredura
   // funda aceitava "Biblioteca" como jogo e nunca descia até o Jogo.
-  const exeRelDirs = str(exe.rel).split('\\').slice(0, -1).filter(Boolean);
+  const exeRelDirs = compactList(str(exe.rel).split('\\').slice(0, -1));
   const exeBase = exeBaseName(exe.name);
   if (exeRelDirs.length && !exeNameMatch(exeBase, name)) {
     const ownerIdx = exeRelDirs.findIndex(seg => !isGenericFolderName(seg)
@@ -367,7 +364,7 @@ function scoreGameFolder({ folderName, files = [], dirs = [], parentName = '',
   const nameMatch = exeNameMatch(exeBase, name);
   if (nameMatch) { score += 40; signals.push('exe-casa-com-nome'); }
   if (exeBase === nameFlat) { score += 10; signals.push('exe-nome-exato'); }
-  const sizeBytes = files.reduce((acc, f) => acc + (Number(f.size) || 0), 0) || null;
+  const sizeBytes = files.reduce((acc, f) => acc + (num(f.size) || 0), 0) || null;
   // Porte: exe e pasta grandes pontuam (faixas decrescentes).
   for (const [value, tiers] of [
     [exe.size, [[20, 15, 'exe-grande'], [2, 10, 'exe-medio'], [0.5, 5]]],
@@ -382,7 +379,7 @@ function scoreGameFolder({ folderName, files = [], dirs = [], parentName = '',
       }
     }
   }
-  const dirNames = dirs.map(d => String(d).split(/[\\/]/).pop());
+  const dirNames = dirs.map(d => txt(d).split(/[\\/]/).pop());
   const hasUnityData = dirNames.some(d => /_data$/i.test(d));
   const hasEngine = hasUnityData
     || dirNames.some(d => /^(content|paks|engine|steam_settings|renpy)$/i.test(d))
@@ -431,6 +428,8 @@ function scoreGameFolder({ folderName, files = [], dirs = [], parentName = '',
   return { isGame: score >= threshold && strong && corroborated, score,
     signals, exe, sizeBytes, name, threshold, childGameDirs };
 }
+const lowerPathSet = list => new Set((list || [])
+  .map(p => txt(p).toLowerCase().replace(/\\+$/, '')));
 function entryIsDir(e) {
   return e && isFn(e.isDirectory) ? e.isDirectory() : false;
 }
@@ -443,7 +442,7 @@ function entryIsSymlink(e) {
   return bool(e && isFn(e.isSymbolicLink) && e.isSymbolicLink());
 }
 function statSize(fsImpl, p) {
-  try { return Number(fsImpl.statSync(p).size) || 0; } catch { return 0; }
+  try { return num(fsImpl.statSync(p).size) || 0; } catch { return 0; }
 }
 // Listagem recursiva de uma pasta candidata (tetos p/ não travar num
 // C: cheio): arquivos até 6 níveis abaixo por padrão (layout fundo
@@ -461,22 +460,20 @@ function collectFolderFiles(fsImpl, dir, opts = {}) {
   const maxFiles = opts.maxFiles ?? 2000;
   const now = opts.now || Date.now;
   const stats = opts.stats || null;
+  const bump = k => { if (stats) stats[k] = (stats[k] || 0) + 1; };
   let visited = 0, truncated = false;
   const walk = (cur, rel, depth) => {
     if (visited >= maxDirs || files.length >= maxFiles) { truncated = true; return; }
     if (opts.deadline && now() >= opts.deadline) { truncated = true; return; }
     visited += 1;
-    if (stats) stats.dirsVisited = (stats.dirsVisited || 0) + 1;
+    bump('dirsVisited');
     const dirEntries = listDirSafe(fsImpl, cur);
     if (dirEntries.length > 1000) truncated = true;
     const subdirs = [];
     for (const e of dirEntries.slice(0, 1000)) {
       const name = direntName(e);
       if (!name) continue;
-      if (entryIsSymlink(e)) {
-        if (stats) stats.symlinksSkipped = (stats.symlinksSkipped || 0) + 1;
-        continue;
-      }
+      if (entryIsSymlink(e)) { bump('symlinksSkipped'); continue; }
       const full = winJoin(cur, name);
       const relPath = rel ? `${rel}\\${name}` : name;
       if (entryIsDir(e)) {
@@ -484,16 +481,15 @@ function collectFolderFiles(fsImpl, dir, opts = {}) {
         subdirs.push({ name, full, relPath });
       } else {
         if (files.length >= maxFiles) { truncated = true; continue; }
-        if (stats) stats.filesSeen = (stats.filesSeen || 0) + 1;
+        bump('filesSeen');
         const interesting = depth === 0 || /\.(exe|dll|pak|pck|assets|dat|bin|arc|wad|big|rpf|vpk|utoc|ucas)$/i.test(name)
           || ENGINE_FILE.test(name);
         files.push({ name, path: full, rel: relPath,
           size: interesting ? statSize(fsImpl, full) : 0 });
       }
     }
-    subdirs.sort((a, b) => (Number(isGenericFolderName(b.name))
-      - Number(isGenericFolderName(a.name)))
-      || a.name.localeCompare(b.name, 'pt-BR'));
+    subdirs.sort((a, b) => (num(isGenericFolderName(b.name))
+      - num(isGenericFolderName(a.name))) || byName(a, b));
     for (const sub of subdirs) {
       if (depth < maxDepth
         && !/^(saved|saves|logs?|cache|crashpad|shadercache|node_modules|\.git)$/i.test(sub.name)) {
@@ -511,13 +507,12 @@ function collectFolderFiles(fsImpl, dir, opts = {}) {
 // caminhos de download (downloadsPath/downloadPath/defaultDownloadPath
 // e variantes) — nada de auth/token é lido nem devolvido.
 const HYDRA_DOWNLOAD_KEYS = /^(default)?downloads?(path|directory|folder)s?$/i;
+const WIN_PATH = /^([a-z]:\\[^\\]|\\\\[^\\]+\\[^\\]+)/i;
 function validWindowsFolderPath(p) {
   const s = strTrim(p).replace(/\//g, '\\').replace(/\\+$/, '');
   if (s.length < 4 || /[<>"|?*\r\n]/.test(s)) return '';
   if (/\.(exe|zip|rar|7z|iso|msi|dll|json|log)$/i.test(s)) return '';
-  if (/^[a-z]:\\[^\\]/i.test(s)) return s; // C:\pasta (raiz sozinha, não)
-  if (/^\\\\[^\\]+\\[^\\]+/.test(s)) return s; // UNC \\servidor\share\...
-  return '';
+  return WIN_PATH.test(s) ? s : ''; // C:\pasta ou UNC \\servidor\share
 }
 function unescapeConfigString(raw) {
   const s = str(raw);
@@ -540,11 +535,11 @@ function extractHydraDownloadPaths(text) {
   // JSON puro: anda o objeto procurando as chaves (qualquer nível).
   try {
     const walkJson = node => {
-      if (!node || typeof node !== 'object') return;
+      if (!isObj(node)) return;
       for (const [k, v] of entries(node)) {
         if (HYDRA_DOWNLOAD_KEYS.test(k)) {
-          if (typeof v === 'string') add(v, k);
-          else if (Array.isArray(v)) v.forEach(x => { if (typeof x === 'string') add(x, k); });
+          if (isStr(v)) add(v, k);
+          else if (isArr(v)) v.forEach(x => { if (isStr(x)) add(x, k); });
         }
         walkJson(v);
       }
@@ -565,7 +560,7 @@ function extractHydraDownloadPaths(text) {
   return found.sort((a, b) => a.rank - b.rank || a.at - b.at).map(x => x.p);
 }
 function hydraConfigDirs(env = {}) {
-  const e = typeof env === 'string' ? { USERPROFILE: env } : (env || {});
+  const e = isStr(env) ? { USERPROFILE: env } : (env || {});
   const dirs = [];
   const add = (...parts) => { if (parts.every(Boolean)) dirs.push(winJoin(...parts)); };
   for (const base of [e.APPDATA, e.LOCALAPPDATA]) {
@@ -601,7 +596,7 @@ function visitHydraConfigFiles(env = {}, fsImpl = fs, opts = {}, onText) {
       if (size > 16 * 1024 * 1024 || size > budget) continue;
       budget -= max(size, 1);
       let text = '';
-      try { text = String(fsImpl.readFileSync(full, 'latin1')); } catch { continue; }
+      try { text = txt(fsImpl.readFileSync(full, 'latin1')); } catch { continue; }
       onText(text, full);
     }
   };
@@ -628,26 +623,12 @@ const HYDRA_AUTH_KEY = /(auth|token|credential|password)/i;
 function validWindowsExePath(p) {
   const s = strTrim(p).replace(/\//g, '\\');
   if (s.length < 7 || /[<>"|?*\r\n]/.test(s) || !/\.exe$/i.test(s)) return '';
-  if (/^[a-z]:\\[^\\].*\.exe$/i.test(s)) return s;
-  if (/^\\\\[^\\]+\\[^\\]+\\.*\.exe$/i.test(s)) return s; // UNC
-  return '';
+  return /^([a-z]:\\[^\\]|\\\\[^\\]+\\[^\\]+\\)/i.test(s) ? s : '';
 }
 function matchingBraceEnd(text, start, limit) {
-  let depth = 0, inStr = false, esc = false;
-  const end = min(text.length, limit);
-  for (let i = start; i < end; i++) {
-    const c = text[i];
-    if (inStr) {
-      if (esc) esc = false;
-      else if (c === '\\') esc = true;
-      else if (c === '"') inStr = false;
-      continue;
-    }
-    if (c === '"') inStr = true;
-    else if (c === '{') depth++;
-    else if (c === '}') { depth--; if (depth === 0) return i; }
-  }
-  return -1;
+  const json = extractBalancedJson(text, start);
+  const end = start + json.length - 1;
+  return json && end < min(text.length, limit) ? end : -1;
 }
 function extractFieldFromSegment(segment, aliases) {
   for (const alias of aliases) {
@@ -665,7 +646,7 @@ function hydraRecordFromObject(obj, exe) {
     || obj.downloadPath || obj.downloadDirectory || '';
   if (!installPath) {
     for (const v of values(obj)) {
-      if (v && typeof v === 'object' && !Array.isArray(v)
+      if (isObj(v) && !isArr(v)
         && !keys(v).some(k => HYDRA_AUTH_KEY.test(k))) {
         installPath = v.installPath || v.installedPath || v.downloadPath || '';
         if (installPath) break;
@@ -674,7 +655,7 @@ function hydraRecordFromObject(obj, exe) {
   }
   return {
     title: str(obj.title || obj.name),
-    objectId: String(obj.objectId ?? obj.object_id ?? obj.appid ?? obj.appId ?? ''),
+    objectId: txt(obj.objectId ?? obj.object_id ?? obj.appid ?? obj.appId ?? ''),
     shop: str(obj.shop || obj.store),
     executablePath: exe,
     installPath: validWindowsFolderPath(installPath),
@@ -709,7 +690,7 @@ function extractHydraLibraryGames(text) {
     if (start >= 0) {
       try {
         const obj = jsonParse(segment);
-        if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        if (isObj(obj) && !isArr(obj)) {
           record = hydraRecordFromObject(obj, exe);
         }
       } catch { /* texto solto: extração por campo abaixo */ }
@@ -756,7 +737,7 @@ function extractHydraLibraryGames(text) {
   return out;
 }
 function folderDisplayName(dir) {
-  const segs = str(dir).split(/[\\/]+/).filter(Boolean);
+  const segs = compactList(str(dir).split(/[\\/]+/));
   for (let i = segs.length - 1; i >= 0; i--) {
     if (!/^[a-z]:$/i.test(segs[i]) && !isGenericFolderName(segs[i])) {
       return cleanGameFolderName(segs[i]);
@@ -768,15 +749,14 @@ function folderDisplayName(dir) {
 // pastas (makeScanCandidate). Só entra exe que existe, que não é
 // ferramenta nem ajudante, e que o usuário não removeu.
 function scanHydraLibrary(env = {}, fsImpl = fs, opts = {}) {
-  if (env && typeof env === 'object'
+  if (isObj(env)
     && (env.fsImpl || env.removed || env.seenExe || env.maxCandidates)) {
     opts = env; env = opts.env || process.env; fsImpl = opts.fsImpl || fs;
   }
   const removed = opts.removed || [];
   const maxCandidates = opts.maxCandidates || 300;
   const seenExe = opts.seenExe || new Set();
-  const known = new Set((opts.knownPaths || [])
-    .map(p => String(p).toLowerCase().replace(/\\+$/, '')));
+  const known = lowerPathSet(opts.knownPaths);
   const records = [];
   visitHydraConfigFiles(env, fsImpl, opts, text => {
     if (!/executable_?path|exepath/i.test(text)) return;
@@ -803,16 +783,10 @@ function scanHydraLibrary(env = {}, fsImpl = fs, opts = {}) {
     if (exeNameMatch(exeBaseName(exeName), name)) {
       signals.push('exe-casa-com-nome');
     }
-    const cand = {
-      id: `scan:${key}`, source: 'scan',
+    const cand = scanGame({ id: `scan:${key}`,
       appid: record.shop === 'steam' ? numericAppid(record.objectId) : '',
-      name, type: '', isDlc: false, parentAppid: '',
-      installed: true, accountPlaytimeMinutes: null,
-      installLocation, executable: exe, launchUri: '',
-      ...blankArt(),
-      sizeBytes: null, lastPlayedUnix: null,
-      signals, scanScore: 100, confidence: 'high',
-    };
+      name, installLocation, executable: exe, sizeBytes: null,
+      signals, scanScore: 100, confidence: 'high' });
     if (known.has(installLocation.toLowerCase().replace(/\\+$/, ''))
       || isRemoved(cand, removed)) {
       seenExe.add(key); // não ressuscita pela varredura de pastas
@@ -827,7 +801,7 @@ function scanHydraLibrary(env = {}, fsImpl = fs, opts = {}) {
 // (%USERPROFILE%\Downloads\Hydra, <disco>:\Hydra, <disco>:\Downloads\Hydra).
 // env pode ser o objeto de ambiente ou só o home (string).
 function hydraCandidateFolders(env = {}, fsImpl = fs, opts = {}) {
-  const e = typeof env === 'string' ? { USERPROFILE: env } : (env || {});
+  const e = isStr(env) ? { USERPROFILE: env } : (env || {});
   const out = [];
   const add = p => {
     const s = str(p).replace(/\\+$/, '');
@@ -847,24 +821,23 @@ function hydraCandidateFolders(env = {}, fsImpl = fs, opts = {}) {
   }
   return out;
 }
+// Candidato scan no formato do jogo (varredura de pastas e Hydra).
+function scanGame(fields) {
+  return { source: 'scan', type: '', isDlc: false, parentAppid: '',
+    installed: true, accountPlaytimeMinutes: null, launchUri: '',
+    ...blankArt(), lastPlayedUnix: null, ...fields };
+}
 function makeScanCandidate(dir, scored, extraSignals = []) {
   const exePath = scored.exe.path
     || winJoin(dir, scored.exe.rel || scored.exe.name);
   const signals = unique([...(scored.signals || []), ...extraSignals]);
-  return {
-    id: `scan:${exePath.toLowerCase()}`, source: 'scan', appid: '',
-    name: scored.name, type: '', isDlc: false, parentAppid: '',
-    installed: true, accountPlaytimeMinutes: null,
-    installLocation: dir, executable: exePath, launchUri: '',
-    ...blankArt(),
-    sizeBytes: scored.sizeBytes, lastPlayedUnix: null,
-    signals, scanScore: scored.score,
-    confidence: signals.includes('hydra-downloads')
-      || signals.includes('pasta-do-usuario')
-      || signals.includes('pasta-de-jogos')
-      || signals.includes('hydra-library') || scored.score >= 75
-      ? 'high' : 'medium',
-  };
+  return scanGame({ id: `scan:${exePath.toLowerCase()}`, appid: '',
+    name: scored.name, installLocation: dir, executable: exePath,
+    sizeBytes: scored.sizeBytes, signals, scanScore: scored.score,
+    confidence: signals.some(s => s === 'hydra-downloads'
+      || s === 'pasta-do-usuario' || s === 'pasta-de-jogos'
+      || s === 'hydra-library') || scored.score >= 75
+      ? 'high' : 'medium' });
 }
 // ---------- Varredura funda (v0.4.8) ----------
 // Feedback do Erik: "adicionar pasta não varre tudo em busca dos
@@ -888,7 +861,7 @@ function createScanBudget(opts = {}) {
   const now = opts.now || Date.now;
   const startedAt = now();
   const maxMs = opts.maxMs === undefined ? 60000 : opts.maxMs;
-  return {
+  const budget = {
     now, startedAt,
     deadline: maxMs && maxMs > 0 ? startedAt + maxMs : null,
     maxDirs: opts.maxDirs ?? 20000,
@@ -897,25 +870,22 @@ function createScanBudget(opts = {}) {
     dirsVisited: 0, filesSeen: 0, symlinksSkipped: 0,
     truncated: false, truncateReason: '',
     expired() {
-      if (this.truncated) return true;
-      if (this.deadline && now() >= this.deadline) {
-        this.truncated = true; this.truncateReason = 'tempo'; return true;
+      const reason = budget.deadline && now() >= budget.deadline ? 'tempo'
+        : budget.dirsVisited >= budget.maxDirs ? 'pastas'
+        : budget.filesSeen >= budget.maxFiles ? 'arquivos' : '';
+      if (reason && !budget.truncated) {
+        budget.truncated = true; budget.truncateReason = reason;
       }
-      if (this.dirsVisited >= this.maxDirs) {
-        this.truncated = true; this.truncateReason = 'pastas'; return true;
-      }
-      if (this.filesSeen >= this.maxFiles) {
-        this.truncated = true; this.truncateReason = 'arquivos'; return true;
-      }
-      return false;
+      return budget.truncated;
     },
     stats(found) {
-      return { dirsVisited: this.dirsVisited, filesSeen: this.filesSeen,
-        symlinksSkipped: this.symlinksSkipped, found,
-        truncated: this.truncated, truncateReason: this.truncateReason,
-        elapsedMs: max(0, now() - startedAt) };
+      const { dirsVisited, filesSeen, symlinksSkipped,
+        truncated, truncateReason } = budget;
+      return { dirsVisited, filesSeen, symlinksSkipped, found,
+        truncated, truncateReason, elapsedMs: max(0, now() - startedAt) };
     },
   };
+  return budget;
 }
 // Núcleo compartilhado: varre `roots` fundo. mode 'relaxed' = pasta
 // do usuário/Hydra/perfil Games (corroboração leve); 'strict' =
@@ -931,12 +901,11 @@ function scanFolderTree(opts = {}) {
   const signalName = opts.signalName || (relaxed ? 'pasta-do-usuario' : '');
   const maxDepth = opts.maxDepth ?? 8;
   const budget = opts.budget || createScanBudget(opts);
-  const known = new Set((opts.knownPaths || [])
-    .map(p => String(p).toLowerCase().replace(/\\+$/, '')));
+  const known = lowerPathSet(opts.knownPaths);
   const seenExe = opts.seenExe || new Set();
   const out = opts.out || [];
   const onProgress = isFn(opts.onProgress) ? opts.onProgress : null;
-  const progressEvery = max(1, Number(opts.progressEvery || 200));
+  const progressEvery = max(1, num(opts.progressEvery || 200));
   let sinceProgress = 0;
   const report = (phase, dir) => {
     if (!onProgress) return;
@@ -1025,9 +994,8 @@ function scanFolderTree(opts = {}) {
     }
     // Contêiner/categoria primeiro: com teto de tempo, o orçamento vai
     // para onde jogo mora, não para a primeira pasta alfabética.
-    subdirs.sort((a, b) => (Number(isContainerFolderName(b))
-      - Number(isContainerFolderName(a)))
-      || a.localeCompare(b, 'pt-BR'));
+    subdirs.sort((a, b) => (num(isContainerFolderName(b))
+      - num(isContainerFolderName(a))) || byStr(a, b));
     let accepted = false, childGameDirs = [];
     const mayConsider = depth >= 1 || isRoot;
     if (mayConsider && !isContainerFolderName(folderName)
@@ -1054,10 +1022,10 @@ function scanFolderTree(opts = {}) {
       walk(winJoin(dir, name), depth + 1, folderName, false);
     }
   };
-  const roots = (opts.roots || opts.folders || []).filter(Boolean);
+  const roots = compactList((opts.roots || opts.folders || []));
   for (const root of roots) {
     if (budget.expired() || out.length >= budget.maxCandidates) break;
-    const rootDir = String(root).replace(/\\+$/, '') || String(root);
+    const rootDir = txt(root).replace(/\\+$/, '') || txt(root);
     // Raiz automática em AppData não é fonte; raiz que o usuário
     // escolheu (relaxed) pode ser qualquer pasta, inclusive essa.
     if (!relaxed && /\\appdata(\\|$)/i.test(rootDir)) continue;
@@ -1126,7 +1094,7 @@ function scanDriveRoots(opts = {}) {
       roots: opts.hydraFolders
         || hydraCandidateFolders(env, fsImpl, { drives }) });
   }
-  if (Array.isArray(opts.extraFolders) && opts.extraFolders.length) {
+  if (isArr(opts.extraFolders) && opts.extraFolders.length) {
     scanFolderTree({ ...shared, mode: 'relaxed',
       signalName: 'pasta-do-usuario', considerRoot: true,
       roots: opts.extraFolders });
@@ -1140,7 +1108,7 @@ function scanDriveRoots(opts = {}) {
   scanFolderTree({ ...shared, mode: 'strict', signalName: '',
     considerRoot: false, maxDepth: opts.maxDepth ?? 8,
     roots: drives.map(d => `${d}:`) });
-  const games = out.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  const games = out.sort(byName);
   games.stats = budget.stats(games.length);
   return games;
 }
@@ -1301,7 +1269,7 @@ function replaceScanGames(previous, next, opts = {}) {
     // Nome exibido limpo: candidato scan com nome grudado que limpa
     // diferente ("MoonSweepers" -> "Moon Sweepers") é renomeado.
     // Nome com espaço e jogo de loja não são mexidos.
-    if ((g.source === 'scan' || !g.source) && !/\s/.test(String(g.name))) {
+    if ((g.source === 'scan' || !g.source) && !/\s/.test(txt(g.name))) {
       const cleaned = cleanGameFolderName(g.name);
       if (cleaned && cleaned !== g.name) merged.name = cleaned;
     }
