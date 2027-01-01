@@ -20,6 +20,7 @@ let lastHeroKey = '', lastDetailKey = '';
 let gamePageId = null, lastGamePageKey = '', gamePageJustOpened = false;
 let gamePageAchLoadingId = null, gamePageAchError = '';
 let gameReqData = null, gameReqLoading = false, gameReqError = '';
+let gameAchFilter = 'all';
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 // Assinatura barata do que a tela mostra: state:updated com a mesma
 // assinatura não re-renderiza nada (166+ jogos, hover intacto).
@@ -990,6 +991,7 @@ function achItemHtml(x, full) {
       : `<span class="achIcoFallback" aria-hidden="true">${ico(done ? 'trophy' : 'lock')}</span>`}
     <div><b>${esc(x.name || 'Conquista')}</b>
     ${x.description ? `<p>${esc(x.description)}</p>` : ''}
+    <span class="achState">${done ? 'Feita' : 'Não feita'}</span>
     ${when ? `<p class="achWhen">Desbloqueada em ${when}</p>` : ''}</div></div>`;
 }
 // Conquistas: completa na página do jogo (full: todas, desbloqueadas e
@@ -1014,7 +1016,12 @@ function achievementsHtml(g, btnId = 'achBtn', { full = false } = {}) {
     if (full) {
       // Total desconhecido: o cabeçalho já diz "X desbloqueadas".
       return `${reason}${d.total ? bar : ''}
-        <div class="gpAchGrid">${sorted.map(x => achItemHtml(x, true)).join('')}</div>
+        <div class="achFilters" role="group" aria-label="Filtrar conquistas">
+          <button data-ach-filter="all" class="${gameAchFilter === 'all' ? 'active' : ''}">Todas · ${sorted.length}</button>
+          <button data-ach-filter="unlocked" class="${gameAchFilter === 'unlocked' ? 'active' : ''}">Feitas · ${sorted.filter(x => x.achieved).length}</button>
+          <button data-ach-filter="locked" class="${gameAchFilter === 'locked' ? 'active' : ''}">Não feitas · ${sorted.filter(x => !x.achieved).length}</button>
+        </div>
+        <div class="gpAchGrid">${(gameAchFilter === 'unlocked' ? sorted.filter(x => x.achieved) : gameAchFilter === 'locked' ? sorted.filter(x => !x.achieved) : sorted).map(x => achItemHtml(x, true)).join('') || '<p class="muted">Nenhuma conquista nesta categoria.</p>'}</div>
         <div class="achActions">${btn}</div>`;
     }
     const shown = sorted.slice(0, 6);
@@ -1076,7 +1083,7 @@ function renderDetail(g) {
   const detailKey = [g.id, g.favorite ? 1 : 0, isInstalled(g) ? 1 : 0,
     g.playtimeSeconds || 0, g.accountPlaytimeMinutes ?? '', g.sizeBytes || 0,
     JSON.stringify(g.lastSession || null),
-    JSON.stringify(g.achievements || null),
+    JSON.stringify(g.achievements || null), gameAchFilter,
     gameReqLoading, JSON.stringify(gameReqData), gameReqError, achError(g) || '',
     g.achievementsSummary?.unlocked ?? '', g.achievementsSummary?.total ?? '',
     dlcList(g).map(d => d.name).join(','), displayName(g), g.namePending ? 1 : 0,
@@ -1596,6 +1603,7 @@ function renderGamePage(g) {
   if (gpRemove) gpRemove.onclick = () => removeGame(g);
   const gpAch = $('gpAchBtn');
   if (gpAch) gpAch.onclick = () => fetchAchievements(g.id, gpAch);
+  $('gamePageBody').querySelectorAll('[data-ach-filter]').forEach(b => b.onclick = () => { gameAchFilter = b.dataset.achFilter; lastGamePageKey = ''; render(); });
   const logoImg = $('gpLogo');
   if (logoImg) logoImg.onerror = () => {
     const h = document.createElement('h1');
