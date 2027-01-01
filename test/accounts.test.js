@@ -18,7 +18,7 @@ test('Epic: URL de login, código do JSON e token', () => {
   assert.equal(A.extractEpicCode('{"authorizationCode":"abc123","redirectUrl":"x"}'), 'abc123');
   assert.equal(A.extractEpicCode('https://www.epicgames.com/id/api/redirect?code=xyz9'), 'xyz9');
   const tok = A.parseEpicToken({ access_token: 'a', refresh_token: 'r', account_id: 'acc1',
-    displayName: 'Erik', expires_at: '2027-01-01T00:00:00.000Z' });
+    displayName: 'Erik', expires_at: '2099-01-01T00:00:00.000Z' });
   assert.equal(tok.displayName, 'Erik');
   assert.ok(tok.expiresAt > Date.now());
   assert.equal(A.parseEpicToken({ error: 'x' }), null);
