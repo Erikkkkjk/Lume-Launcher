@@ -189,17 +189,19 @@ test('cadeia de hero/banner ordenada e campos legados compatíveis', () => {
   assert.deepEqual(G.steamArtCandidates('').cover, []);
   assert.deepEqual(G.steamArtCandidates('abc').hero, []);
 });
-test('artCache guarda appid achado + tiny_image e reconstrói a cadeia', () => {
+test('artCache v3: entrada com arte comprovada vale; sem arte retenta', () => {
   const items = JSON.parse(fx('storesearch-zzz.json')).items;
   const match = S.pickSteamSearchMatch('ZZZ', items);
-  const entry = { appid: match.appid, tinyImage: match.tinyImage, at: 123 };
-  // tiny_image com hash = arte provada: cache vale, sem retry.
+  const chain = G.steamCoverUrls(match.appid, { tinyImage: match.tinyImage });
+  const entry = { v: 3, appid: match.appid, tinyImage: match.tinyImage, at: 123,
+    sources: ['steam'], art: { cover: chain.coverCandidates,
+      icon: chain.iconCandidates, hero: chain.heroCandidates,
+      logo: chain.logoCandidates, header: chain.headerCandidates } };
   assert.equal(G.artCacheState(entry, 124).shouldRetry, false);
-  const art = G.steamArtFromCache(entry);
-  assert.equal(art.appid, '4162040');
-  assert.match(art.coverCandidates[0], /\/[0-9a-f]+\/library_600x900_2x\.jpg$/);
-  assert.equal(G.steamArtFromCache(null), null);
-  assert.equal(G.steamArtFromCache({ missAt: 1 }), null);
+  assert.match(entry.art.cover[0], /\/[0-9a-f]+\/library_600x900_2x\.jpg$/);
+  // Formato antigo (só appid/tinyImage, sem art) não é mais lido: retenta.
+  assert.equal(G.artCacheState(
+    { appid: match.appid, tinyImage: match.tinyImage, at: 123 }, 124).shouldRetry, true);
 });
 
 // ---------- v0.4.5: Hydra fora das pastas conhecidas, cache de arte, ícone ----------
@@ -300,13 +302,19 @@ test('cache de arte: falha e acerto sem hash são invalidados p/ retry', () => {
   // Miss antigo (bloqueava 7 dias na v0.4.4): retry imediato.
   assert.equal(G.artCacheState({ missAt: now - 1000 }, now).shouldRetry, true);
   // Acerto só com appid, sem URL com hash (ZZZ preso no placeholder): retry.
-  const incomplete = { appid: '4162040', name: 'Zenless Zone Zero', at: now - 1000 };
+  const incomplete = { v: 3, appid: '4162040', name: 'Zenless Zone Zero', at: now - 1000,
+    sources: ['steam'], art: { cover: ['https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/4162040/library_600x900.jpg'],
+      icon: [], hero: [], logo: [], header: [] } };
   assert.equal(G.artCacheState(incomplete, now).status, 'incomplete');
   assert.equal(G.artCacheState(incomplete, now).shouldRetry, true);
   // Acerto completo com hash: vale.
   const items = JSON.parse(fx('storesearch-zzz.json')).items;
   const m = S.pickSteamSearchMatch('ZZZ', items);
-  const complete = { appid: m.appid, tinyImage: m.tinyImage, at: now };
+  const chain = G.steamCoverUrls(m.appid, { tinyImage: m.tinyImage });
+  const complete = { v: 3, appid: m.appid, tinyImage: m.tinyImage, at: now,
+    sources: ['steam'], art: { cover: chain.coverCandidates,
+      icon: chain.iconCandidates, hero: chain.heroCandidates,
+      logo: chain.logoCandidates, header: chain.headerCandidates } };
   assert.equal(G.artCacheState(complete, now).shouldRetry, false);
   // Invalidação em lote: miss some, incompleto fica marcado, completo fica.
   const { cache, invalidated } = G.invalidateFailedArtCache({
@@ -340,7 +348,7 @@ test('capa 2:3 e ícone quadrado são cadeias diferentes (ZZZ)', () => {
     { appid: '4162040', at: 1 }, { ...details, appid: '4162040' }, 2);
   assert.match(entry.headerImage, /header\.jpg/);
   assert.match(entry.capsuleImage, /capsule_616x353\.jpg/);
-  const art2 = G.steamArtFromCache(entry);
+  const art2 = G.steamCoverUrls(entry.appid, entry);
   assert.ok(art2.headerCandidates.some(u => /\/a{40}\/header\.jpg/.test(u)));
   assert.ok(art2.coverCandidates.some(u => /\/b{40}\/capsule_616x353\.jpg/.test(u)));
 });
