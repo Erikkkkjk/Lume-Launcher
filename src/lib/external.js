@@ -4,10 +4,10 @@
 // processos e guarda o estado entre leituras é o main. Conservador —
 // helper/anticheat/launcher de loja nunca conta como jogo, e jogo sem
 // caminho conhecido (só appid) não casa por chute.
-const { classifyHelperProcess, isOwnProcess, normalizeProcess } = require('./session');
-const { str, nowMs, fin, values, entries, exeSet } = require('./text');
+const { classifyHelperProcess, isOwnProcess, normalizeProcess, normPath } = require('./session');
+const { str, nowMs, fin, values, entries, exeSet, compactList } = require('./text');
 
-const norm = p => str(p).replace(/\//g, '\\').toLowerCase().replace(/\\+$/, '');
+const norm = p => normPath(p).replace(/\\+$/, '');
 const base = p => norm(p).split('\\').pop() || '';
 // Nomes genéricos demais p/ casar só pelo nome (sem caminho do processo)
 // e pastas genéricas demais p/ casar só por estar dentro delas.
@@ -26,7 +26,7 @@ const gameDir = g => norm(g.installDir || g.installLocation || g.installPath || 
 // ganha de exe dentro da pasta, que ganha de nome sem caminho.
 function matchExternalGame(processes, games, activeIds) {
   const active = new Set(activeIds || []);
-  const procs = (processes || []).map(normalizeProcess).filter(Boolean)
+  const procs = compactList((processes || []).map(normalizeProcess))
     .filter(p => !STORE_EXE.has(p.name.toLowerCase())
       && !isOwnProcess(p) && !classifyHelperProcess(p));
   const out = [];
