@@ -13,7 +13,6 @@ test('nome limpo: CamelCase, edição, ano e versão saem', () => {
     'The Witcher 3: Wild Hunt');
   assert.equal(A.cleanArtSearchName('Hades (2020)'), 'Hades');
   assert.equal(A.cleanArtSearchName('ZenlessZoneZero v1.4.2'), 'Zenless Zone Zero');
-  assert.equal(A.slugifyName('Zenless Zone Zero'), 'zenless-zone-zero');
   assert.ok(A.artSearchVariants('MoonSweepers').includes('Moon Sweepers'));
 });
 
@@ -63,16 +62,6 @@ test('Epic GraphQL: keyImages tipadas viram capa/ícone/hero/logo, DLC fora', ()
   assert.equal(req.method, 'POST');
 });
 
-test('Epic CMS por slug: classifica por proporção, ESRB fora, nome confere', () => {
-  const hit = A.parseEpicCmsProduct(fxj('epic-cms-hades.json'), 'Hades');
-  assert.match(hit.art.cover[0], /portrait-promo/);
-  assert.match(hit.art.hero[0], /primarypromo|1920x1080/);
-  assert.match(hit.art.logo[0], /hades-logo/);
-  assert.ok(!JSON.stringify(hit.art).includes('esrb'));
-  assert.equal(A.parseEpicCmsProduct(fxj('epic-cms-hades.json'), 'Outro Jogo'), null);
-  assert.match(A.epicCmsUrls('Zenless Zone Zero')[0], /products\/zenless-zone-zero$/);
-});
-
 test('GOG catálogo: ignora ruído de relevância e DLC, mapeia os tipos', () => {
   const hit = A.parseGogCatalog(fxj('gog-catalog.json'), 'Hades');
   assert.equal(hit.name, 'Hades');
@@ -82,28 +71,6 @@ test('GOG catálogo: ignora ruído de relevância e DLC, mapeia os tipos', () =>
   assert.ok(hit.art.icon.length >= 1);
   assert.equal(A.parseGogCatalog({ products: [] }, 'Hades'), null);
   assert.match(A.gogCatalogUrl('MoonSweepers'), /like%3AMoon%20Sweepers/);
-});
-
-test('GOG embed (reserva): protocolo e sufixo pequeno tratados', () => {
-  const hit = A.parseGogEmbed(fxj('gog-embed.json'), 'Hades');
-  assert.match(hit.art.cover[0], /^https:\/\/images\.gog\.com\/hadesvertical0001\.jpg$/);
-});
-
-test('DDG images: relevância dura (lua cheia e pinterest fora)', () => {
-  assert.equal(A.extractDdgVqd('x vqd="4-123456" y'), '4-123456');
-  const hit = A.parseDdgImages(fxj('ddg-images.json'), 'MoonSweepers', 'cover');
-  assert.equal(hit.art.cover.length, 1);
-  assert.match(hit.art.cover[0], /steamstatic.*library_600x900/);
-  assert.equal(A.parseDdgImages({ results: [] }, 'Hades'), null);
-});
-
-test('Bing images: parse do iusc, lixo fora, capa da Steam entra', () => {
-  const hit = A.parseBingImages(fx('bing-images.html'), 'MoonSweepers', 'cover');
-  assert.equal(hit.art.cover.length, 1);
-  assert.match(hit.art.cover[0], /steamstatic/);
-  assert.equal(A.parseBingImages('<html></html>', 'Hades'), null);
-  assert.deepEqual(A.webArtQueries('MoonSweepers', 'cover')[0],
-    'Moon Sweepers game cover art');
 });
 
 test('findGameArt: Steam sem hash → Epic completa; ordem das fontes', async () => {
@@ -129,28 +96,14 @@ test('findGameArt: Steam sem hash → Epic completa; ordem das fontes', async ()
   assert.ok(!calls.some(u => u.includes('gog') || u.includes('bing')));
 });
 
-test('findGameArt: sem Steam/Epic/GOG cai na web; falha total = vazio', async () => {
-  const fetchJson = async url => {
-    if (url.includes('storesearch')) return { ok: true, json: { items: [] } };
-    if (url.includes('epicgames.com/graphql')) return { ok: false, status: 403, json: null, text: 'cf' };
-    if (url.includes('store-content')) return { ok: false, status: 404, json: null, text: '' };
-    if (url.includes('gog.com')) return { ok: true, json: { products: [] } };
-    if (url.includes('wikipedia.org')) return { ok: true, json: { query: { pages: {} } } };
-    if (url.includes('duckduckgo.com/?')) return { ok: true, text: 'vqd="4-999"', json: null };
-    if (url.includes('i.js')) return { ok: true, json: fxj('ddg-images.json') };
-    if (url.includes('bing.com')) return { ok: true, text: fx('bing-images.html'), json: null };
-    throw new Error('url inesperada: ' + url);
-  };
-  const r = await A.findGameArt('MoonSweepers', { fetchJson });
-  assert.match(r.fields.cover, /steamstatic.*library_600x900/);
-  assert.ok(r.sources.includes('web-ddg'));
+test('findGameArt: sem Steam/Epic/GOG/Wikipedia = vazio (sem busca web)', async () => {
   const none = await A.findGameArt('Jogo Inventado XYZ', {
     fetchJson: async () => ({ ok: true, json: { items: [], products: [] }, text: '' }) });
   assert.equal(none.fields.cover, '');
   assert.equal(A.artCacheEntryV3(none), null);
 });
 
-test('cache v3: hit sem appid vale, miss expira curto, v2 intacto', () => {
+test('cache v3: hit sem appid vale, miss expira curto', () => {
   const now = 1_000_000_000;
   const entry = A.artCacheEntryV3({ cleanName: 'Hades', appid: '',
     sources: ['epic'], complete: true,
@@ -198,21 +151,11 @@ test('capa manual vence e nunca é sobrescrita', () => {
 
 // ---------- v0.4.7: placeholder não congela, Wikipedia, régua confiável ----------
 
-test('chave de cache unifica nome grudado e limpo; relevância web idem', () => {
+test('chave de cache unifica nome grudado e limpo', () => {
   assert.equal(A.artCacheKey('MoonSweepers'), 'moon sweepers');
   assert.equal(A.artCacheKey('Moon Sweepers'), A.artCacheKey('MoonSweepers'));
   assert.equal(A.artCacheKey('ZenlessZoneZero'), 'zenless zone zero');
   assert.ok(A.artSearchVariants('MoonSweepers').includes('Moon Sweepers'));
-  // Título grudado ou espaçado casa; foto da lua, não.
-  assert.equal(A.webCandidateRelevant(
-    { title: 'MoonSweepers cover art', url: 'https://x/moonsweepers.jpg' },
-    'MoonSweepers'), true);
-  assert.equal(A.webCandidateRelevant(
-    { title: 'Moon Sweepers key art', url: 'https://x/moon-sweepers.jpg' },
-    'MoonSweepers'), true);
-  assert.equal(A.webCandidateRelevant(
-    { title: 'Full moon over the lake', url: 'https://x/lua-cheia.jpg' },
-    'MoonSweepers'), false);
 });
 
 test('validação: host confiável tem régua larga e aceita sem extensão', () => {
@@ -305,7 +248,7 @@ test('Wikipedia: parser casa título, ignora sufixo e decoy, sem match = null', 
 });
 
 // Mock roteado por URL: Steam sem hash, Epic/GOG vazios, Wikipedia
-// resolve, web vazia. Devolve também as chamadas p/ conferir a ordem.
+// resolve. Devolve também as chamadas p/ conferir a ordem.
 function wikiFetch(calls) {
   return async url => {
     calls.push(url);
@@ -320,8 +263,6 @@ function wikiFetch(calls) {
       return { ok: true, json: url.includes('Zenless')
         ? fxj('wikipedia-zzz.json') : fxj('wikipedia-moon-sweepers.json') };
     }
-    if (url.includes('duckduckgo.com')) return { ok: true, text: '', json: null };
-    if (url.includes('bing.com')) return { ok: true, text: '', json: null };
     throw new Error('url inesperada: ' + url);
   };
 }
@@ -334,15 +275,12 @@ test('findGameArt: ZZZ (appid, chute Steam) resolve capa/ícone na Wikipedia', a
   assert.ok(r.fields.coverCandidates.some(u => /wikimedia/.test(u)));
   assert.ok(r.fields.iconCandidates.some(u => /wikimedia/.test(u)));
   assert.equal(r.proven, true);
-  // Hero continua só chute: web foi tentada p/ hero mesmo com a cadeia
-  // Steam cheia, e complete fica false sem hero comprovado.
-  assert.ok(calls.some(u => /wallpaper/.test(decodeURIComponent(u))));
+  // Hero continua só chute Steam: complete fica false sem hero comprovado.
   assert.equal(r.complete, false);
   // Mas o cache vira hit (capa comprovada): não congela placeholder.
   const entry = A.artCacheEntryV3(r);
   assert.equal(G.artCacheState(entry).status, 'hit');
-  const ordem = r.tried;
-  assert.ok(ordem.indexOf('wikipedia-search') < ordem.indexOf('web-ddg'));
+  assert.ok(r.tried.includes('wikipedia-search'));
 });
 
 test('findGameArt: MoonSweepers (fora de loja) resolve na Wikipedia', async () => {
