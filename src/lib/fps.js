@@ -3,6 +3,7 @@
 // dados: sem linhas válidas, retorna null e a UI mostra o MOTIVO exato
 // (classifyPresentMonError), nunca um "sem medição" genérico nem um FPS
 // plausível.
+const { str, nowMs, min, max, round, floor, fin } = require('./text');
 function splitCsvLine(line) {
   const out = []; let cur = ''; let quoted = false;
   for (let i = 0; i < line.length; i++) {
@@ -17,17 +18,17 @@ function splitCsvLine(line) {
   }
   out.push(cur); return out.map(s => s.trim());
 }
-const FRAME_COLS = ['MsBetweenPresents', 'MsBetweenAppStart', 'FrameTime', 'DisplayedTime', 'MsBetweenDisplayChange'];
+const FRAME_COLS = 'MsBetweenPresents|MsBetweenAppStart|FrameTime|DisplayedTime|MsBetweenDisplayChange'.split('|');
 // opts.processId: descarta linhas de outro PID (defesa se o PresentMon
 // capturar além do alvo). Cabeçalho pode não ser a 1ª linha (avisos no
 // stdout antes do CSV): procura a linha com coluna de frame.
 function parsePresentMonCsv(text, opts = {}) {
-  const lines = String(text || '').replace(/^﻿/, '').split(/\r?\n/).filter(l => l.trim());
+  const lines = str(text).replace(/^﻿/, '').split(/\r?\n/).filter(l => l.trim());
   if (!lines.length) return { frames: [], columns: [] };
   let headerIdx = -1;
   let header = [];
   let frameIdx = -1;
-  for (let i = 0; i < Math.min(lines.length, 10); i++) {
+  for (let i = 0; i < min(lines.length, 10); i++) {
     const cols = splitCsvLine(lines[i]);
     const idx = FRAME_COLS.map(c => cols.findIndex(h => h.toLowerCase() === c.toLowerCase()))
       .find(v => v >= 0);
@@ -47,7 +48,7 @@ function parsePresentMonCsv(text, opts = {}) {
   for (const line of lines.slice(headerIdx + 1)) {
     const cols = splitCsvLine(line);
     const ms = Number(cols[frameIdx]);
-    if (!Number.isFinite(ms) || ms <= 0 || ms > 1000) continue;
+    if (!fin(ms) || ms <= 0 || ms > 1000) continue;
     if (droppedIdx >= 0 && cols[droppedIdx] === '1') continue;
     const pid = pidIdx >= 0 ? Number(cols[pidIdx]) || null : null;
     if (wantPid && pid && pid !== wantPid) continue;
@@ -63,72 +64,69 @@ function parsePresentMonCsv(text, opts = {}) {
 }
 function percentile(sorted, p) {
   if (!sorted.length) return null;
-  const i = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p / 100 * sorted.length) - 1));
+  const i = min(sorted.length - 1, max(0, Math.ceil(p / 100 * sorted.length) - 1));
   return sorted[i];
 }
 function summarizeFrames(frames) {
-  const clean = (frames || []).filter(f => Number.isFinite(f.ms) && f.ms > 0);
+  const clean = (frames || []).filter(f => fin(f.ms) && f.ms > 0);
   if (clean.length < 30) return null; // amostra curta demais para resumo honesto
   const times = clean.map(f => f.ms);
   const sorted = [...times].sort((a, b) => a - b);
   const mean = times.reduce((a, b) => a + b, 0) / times.length;
-  const worstCount = Math.max(1, Math.floor(times.length * 0.01));
+  const worstCount = max(1, floor(times.length * 0.01));
   const worstMean = sorted.slice(-worstCount).reduce((a, b) => a + b, 0) / worstCount;
   const median = percentile(sorted, 50);
   const stutters = times.filter(ms => ms > median * 2 && ms > 25).length;
   const avg = key => {
-    const vals = clean.map(f => f[key]).filter(v => Number.isFinite(v));
+    const vals = clean.map(f => f[key]).filter(v => fin(v));
     return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
   };
   const cpuBusy = avg('cpuBusyMs'); const gpuBusy = avg('gpuBusyMs');
   return {
     frameCount: clean.length,
-    durationSeconds: Math.round(times.reduce((a, b) => a + b, 0) / 1000),
-    avgFps: Math.round(1000 / mean),
-    onePercentLowFps: Math.round(1000 / worstMean),
-    minFpsApprox: Math.round(1000 / percentile(sorted, 99.9)),
-    avgFrameMs: Math.round(mean * 10) / 10,
-    p95FrameMs: Math.round(percentile(sorted, 95) * 10) / 10,
+    avgFps: round(1000 / mean),
+    onePercentLowFps: round(1000 / worstMean),
+    avgFrameMs: round(mean * 10) / 10,
     stutterCount: stutters,
-    cpuBusyRatio: cpuBusy != null ? Math.round(cpuBusy / mean * 100) / 100 : null,
-    gpuBusyRatio: gpuBusy != null ? Math.round(gpuBusy / mean * 100) / 100 : null,
+    cpuBusyRatio: cpuBusy != null ? round(cpuBusy / mean * 100) / 100 : null,
+    gpuBusyRatio: gpuBusy != null ? round(gpuBusy / mean * 100) / 100 : null,
   };
 }
 // FPS ao vivo p/ overlay: média dos últimos quadros; null sem amostra.
 function rollingFps(frames, windowSize = 120) {
-  const recent = (frames || []).slice(-windowSize).filter(f => Number.isFinite(f.ms) && f.ms > 0);
+  const recent = (frames || []).slice(-windowSize).filter(f => fin(f.ms) && f.ms > 0);
   if (recent.length < 10) return null;
   const mean = recent.reduce((a, f) => a + f.ms, 0) / recent.length;
-  return { fps: Math.round(1000 / mean), frameMs: Math.round(mean * 10) / 10 };
+  return { fps: round(1000 / mean), frameMs: round(mean * 10) / 10 };
 }
 function performanceTips(s, errorReason) {
   if (!s) {
     if (errorReason) return [errorReason];
-    return ['Medição indisponível nesta sessão. Abra o jogo pelo launcher, jogue alguns minutos e feche o jogo para gerar o resumo.'];
+    return ['Medição indisponível nesta sessão.'];
   }
   const tips = [];
-  const lowRatio = s.onePercentLowFps / Math.max(1, s.avgFps);
-  if (s.avgFps >= 60 && lowRatio >= 0.75 && s.stutterCount <= Math.max(3, s.frameCount * 0.002)) {
-    tips.push('Desempenho já está bom e estável. Não precisa mexer nas configurações.');
+  const lowRatio = s.onePercentLowFps / max(1, s.avgFps);
+  if (s.avgFps >= 60 && lowRatio >= 0.75 && s.stutterCount <= max(3, s.frameCount * 0.002)) {
+    tips.push('Desempenho bom e estável.');
   }
   if (s.gpuBusyRatio != null && s.gpuBusyRatio >= 0.92) {
-    tips.push('GPU no limite: baixe resolução/escala, sombras ou reflexos, ou ligue DLSS/FSR/XeSS em Qualidade.');
+    tips.push('GPU no limite: baixe resolução/sombras ou ligue DLSS/FSR/XeSS.');
   }
   if (s.cpuBusyRatio != null && s.cpuBusyRatio >= 0.92 && (s.gpuBusyRatio == null || s.gpuBusyRatio < 0.85)) {
-    tips.push('CPU no limite: feche apps em segundo plano, reduza distância de visão/população e use o plano Alto desempenho.');
+    tips.push('CPU no limite: feche apps e reduza a distância de visão.');
   }
   if (lowRatio < 0.6) {
-    tips.push('1% low bem abaixo da média (travadinhas): reduza texturas, instale em SSD e feche gravações/overlays extras.');
+    tips.push('1% low baixo (travadinhas): reduza texturas e feche overlays.');
   }
-  if (s.stutterCount > Math.max(10, s.frameCount * 0.005)) {
-    tips.push('Muitos quadros lentos: atualize o driver de vídeo e limite o FPS um pouco abaixo da média.');
+  if (s.stutterCount > max(10, s.frameCount * 0.005)) {
+    tips.push('Muitos quadros lentos: atualize o driver.');
   }
   if (s.avgFps < 30) {
-    tips.push('Abaixo de 30 FPS: baixe resolução/escala e a predefinição gráfica; depois suba um item por vez.');
+    tips.push('Abaixo de 30 FPS: baixe resolução e qualidade gráfica.');
   } else if (s.avgFps < 60 && !tips.length) {
-    tips.push('Para chegar perto de 60 FPS, reduza sombras, reflexos e oclusão de ambiente.');
+    tips.push('P/ perto de 60 FPS, reduza sombras e reflexos.');
   }
-  if (!tips.length) tips.push('Desempenho equilibrado: há margem p/ subir um nível gráfico, ou reduza sombras/reflexos p/ mais FPS.');
+  if (!tips.length) tips.push('Desempenho equilibrado.');
   return tips;
 }
 
@@ -154,27 +152,28 @@ function buildPresentMonCommand({ exe, pid } = {}) {
 //   fatal     = reiniciar não resolve (admin/ausente): parar de tentar
 //               até a próxima sessão e mostrar o motivo.
 // A ordem importa: ausência/admin antes do ETW genérico.
+const ADMIN_HINT = 'Se persistir, abra como administrador e feche outros monitores de FPS.';
+const BORDERLESS_HINT = 'Use janela sem bordas, jogo em primeiro plano.';
 const ERROR_PATTERNS = [
   ['no-admin',
-    /(administrator|elevat|access (is )?denied|permission denied|privilege|0x80070005|0xc0000022|error_access_denied|se_debug|requires? admin)/i,
-    'O PresentMon não conseguiu ler os eventos ETW por falta de permissão de administrador.',
-    'Tempo e conquistas seguem contando; só o FPS fica sem medição. Nas configurações dá p/ reabrir como administrador.',
+    /(admin|elevat|access (is )?denied|permission denied|privilege|0x80070005|0xc0000022|se_debug)/i,
+    'PresentMon sem permissão de administrador (ETW).',
+    'Tempo e conquistas seguem; só o FPS fica sem medição. Reabra como administrador.',
     false, true],
   ['etw-busy',
-    /(already (exists|in use|running)|another (instance|session|presentmon)|session.*already|0x800700b7|error_already_exists|etw.*(busy|in use))/i,
-    'A sessão ETW do PresentMon já está em uso (outro PresentMon/monitor de FPS aberto ou sessão anterior que não fechou).',
-    'Feche outros monitores de FPS/overlays e tente de novo; o Lume tenta reiniciar a medição sozinho algumas vezes.',
+    /(already[_ ](exists|in use|running)|another (instance|session|presentmon)|session.*already|0x800700b7|etw.*(busy|in use))/i,
+    'A sessão ETW já está em uso (outro monitor de FPS aberto).',
+    'Feche outros monitores de FPS; tento de novo sozinho.',
     true, false],
   ['process-not-found',
-    /(no such process|process (not found|does not exist|exited|terminated)|invalid (process|pid)|could not find.*process|failed to find.*process)/i,
-    'O processo do jogo sumiu antes de o PresentMon começar a capturar (troca de PID do launcher para o jogo ou jogo fechado).',
-    'O Lume recaptura sozinho quando o processo principal aparecer de novo.',
+    /(no such process|process (not found|does not exist|exited|terminated)|invalid (process|pid)|(could not|failed to) find.*process)/i,
+    'O processo do jogo sumiu antes da captura.',
+    'O Lume recaptura quando o processo aparecer.',
     true, false],
   ['etw-failed',
     /(etw|trace session|starttrace|failed to start.*(trace|session|capture)|0x800705aa|0xc0000035)/i,
-    'O PresentMon falhou ao iniciar a sessão ETW do Windows.',
-    'Se persistir, abra o Lume Launcher como administrador e feche outros monitores de FPS.',
-    true, false],
+    'O PresentMon falhou ao iniciar a sessão ETW.',
+    ADMIN_HINT, true, false],
 ];
 // Diagnóstico (v0.5.0): o observador de F9 (GetAsyncKeyState) NÃO
 // precisa de admin — quem exige é o PresentMon/ETW (sessão de trace do
@@ -188,9 +187,15 @@ function classifyPresentMonError(input = {}) {
   const r = classifyPresentMonErrorInner(input);
   return { ...r, needsElevation: r.code === 'no-admin' };
 }
+const WAITING_PROCESS = 'Aguardando o processo do jogo p/ medir FPS.';
+function pmError(code, reason, hint, retryable, fatal, excerpt) {
+  const out = { code, reason, hint, retryable, fatal };
+  if (excerpt !== undefined) out.excerpt = excerpt;
+  return out;
+}
 function classifyPresentMonErrorInner(input = {}) {
-  const stderr = String(input.stderr || '');
-  const stdout = String(input.stdout || '');
+  const stderr = str(input.stderr);
+  const stdout = str(input.stdout);
   const spawnError = input.spawnError || input.error || null;
   const exitCode = input.exitCode ?? input.code ?? null;
   const frameCount = Number(input.frameCount ?? input.framesCaptured ?? 0) || 0;
@@ -199,94 +204,59 @@ function classifyPresentMonErrorInner(input = {}) {
 
   if (input.presentMonFound === false || input.exeExists === false
     || (spawnError && (spawnError.code === 'ENOENT' || /enoent|not found/i.test(String(spawnError.message || spawnError))))) {
-    return {
-      code: 'presentmon-missing',
-      reason: 'Medição indisponível: o PresentMon.exe não foi encontrado no pacote do Lume Launcher.',
-      hint: 'Reinstale/atualize o Lume Launcher para restaurar o PresentMon incluído.',
-      retryable: false, fatal: true,
-    };
+    return pmError('presentmon-missing',
+      'Medição indisponível: PresentMon.exe não encontrado.',
+      'Atualize o Lume p/ restaurar o PresentMon.', false, true);
   }
   if (!Number(input.pid) && input.pid !== undefined && input.pid !== null && input.pid !== '') {
-    return {
-      code: 'waiting-process',
-      reason: 'Aguardando o processo principal do jogo para iniciar a medição de FPS.',
-      hint: '', retryable: true, fatal: false,
-    };
+    return pmError('waiting-process', WAITING_PROCESS, '', true, false);
   }
   for (const [code, re, reason, hint, retryable, fatal] of ERROR_PATTERNS) {
-    if (re.test(hay)) return { code, reason, hint, retryable, fatal, excerpt };
+    if (re.test(hay)) return pmError(code, reason, hint, retryable, fatal, excerpt);
   }
   if (spawnError) {
-    return {
-      code: 'spawn-failed',
-      reason: `Não foi possível iniciar o PresentMon: ${String(spawnError.message || spawnError).slice(0, 200)}`,
-      hint: 'Verifique se o antivírus não bloqueou o PresentMon.exe do pacote.',
-      retryable: false, fatal: true, excerpt,
-    };
+    return pmError('spawn-failed',
+      `Não consegui iniciar o PresentMon: ${String(spawnError.message || spawnError).slice(0, 200)}`,
+      'Veja se o antivírus bloqueou o PresentMon.', false, true, excerpt);
   }
   if (input.signal) {
-    return {
-      code: 'terminated',
-      reason: `O PresentMon foi encerrado pelo sinal ${input.signal} antes de capturar quadros suficientes.`,
-      hint: '', retryable: true, fatal: false, excerpt,
-    };
+    return pmError('terminated',
+      `PresentMon encerrado pelo sinal ${input.signal} sem quadros.`,
+      '', true, false, excerpt);
   }
   if (frameCount > 0 && frameCount < 30) {
-    return {
-      code: 'too-few-frames',
-      reason: `O PresentMon capturou só ${frameCount} quadro(s) — amostra curta demais para um resumo honesto de FPS.`,
-      hint: 'Jogue alguns minutos com o jogo em primeiro plano para gerar o resumo.',
-      retryable: false, fatal: false, excerpt,
-    };
+    return pmError('too-few-frames',
+      `Só ${frameCount} quadro(s) capturados — amostra curta.`,
+      'Jogue alguns minutos em primeiro plano.', false, false, excerpt);
   }
   if (exitCode === 0 || exitCode === null) {
     // Saiu "bem" sem quadros: processo sem apresentar frames.
     if (input.processAlive) {
-      return {
-        code: 'no-frames',
-        reason: 'O PresentMon rodou, mas o processo do jogo não apresentou quadros (tela cheia exclusiva, jogo minimizado, ainda carregando ou parado no launcher do jogo).',
-        hint: 'Use janela sem bordas/tela cheia sem bordas e deixe o jogo em primeiro plano.',
-        retryable: true, fatal: false, excerpt,
-      };
+      return pmError('no-frames',
+        'O jogo não apresentou quadros (minimizado ou carregando).',
+        BORDERLESS_HINT, true, false, excerpt);
     }
-    return {
-      code: 'no-frames',
-      reason: 'O PresentMon encerrou sem capturar quadros (o jogo pode ter fechado rápido ou usado tela cheia exclusiva).',
-      hint: 'Use janela sem bordas/tela cheia sem bordas e jogue alguns minutos.',
-      retryable: false, fatal: false, excerpt,
-    };
+    return pmError('no-frames',
+      'PresentMon encerrou sem quadros (jogo fechou rápido?).',
+      'Use janela sem bordas e jogue alguns minutos.', false, false, excerpt);
   }
-  return {
-    code: 'unknown-exit',
-    reason: `O PresentMon encerrou com código ${exitCode} sem capturar quadros suficientes.${excerpt ? ` Saída: ${excerpt}` : ''}`,
-    hint: 'Se persistir, abra o Lume Launcher como administrador (o ETW pode exigir) e feche outros monitores de FPS.',
-    retryable: true, fatal: false, excerpt,
-  };
+  return pmError('unknown-exit',
+    `PresentMon encerrou (código ${exitCode}) sem quadros.${excerpt ? ` Saída: ${excerpt}` : ''}`,
+    ADMIN_HINT, true, false, excerpt);
 }
 // PresentMon ainda rodando, mas nenhum quadro chegou: motivo p/ overlay
 // em vez de "Sem medição ainda" para sempre.
 function classifyNoFramesYet({ elapsedMs = 0, frameCount = 0, processAlive = true, graceMs = 20000 } = {}) {
   if (frameCount > 0) return null;
   if (!processAlive) {
-    return {
-      code: 'waiting-process',
-      reason: 'Aguardando o processo principal do jogo para iniciar a medição de FPS.',
-      hint: '', retryable: true, fatal: false,
-    };
+    return pmError('waiting-process', WAITING_PROCESS, '', true, false);
   }
   if (elapsedMs < graceMs) {
-    return {
-      code: 'starting',
-      reason: 'Iniciando medição de FPS com PresentMon…',
-      hint: '', retryable: true, fatal: false,
-    };
+    return pmError('starting', 'Iniciando medição de FPS…', '', true, false);
   }
-  return {
-    code: 'no-frames',
-    reason: 'O PresentMon está rodando, mas o processo ainda não apresentou quadros (tela cheia exclusiva, jogo minimizado, ainda carregando ou parado no launcher do jogo).',
-    hint: 'Use janela sem bordas/tela cheia sem bordas e deixe o jogo em primeiro plano.',
-    retryable: true, fatal: false,
-  };
+  return pmError('no-frames',
+    'PresentMon rodando, mas o jogo não apresentou quadros ainda.',
+    BORDERLESS_HINT, true, false);
 }
 
 // ---------- controlador de captura (decisões puras) ----------
@@ -308,7 +278,7 @@ function createFpsCaptureController({ maxRestarts = 10, restartDelayMs = 3000 } 
     get segments() { return segments; },
     get frameCount() { return frames.length; },
     // Processo principal (novo) conhecido: decide start/restart/none.
-    noteProcess(pid, now = Date.now()) {
+    noteProcess(pid, now = nowMs()) {
       const n = Number(pid) || null;
       if (!n) return { action: 'none', pid: null, reason: 'waiting-process' };
       if (capturingPid === n) return { action: 'none', pid: n, reason: 'already-capturing' };
@@ -334,7 +304,7 @@ function createFpsCaptureController({ maxRestarts = 10, restartDelayMs = 3000 } 
       return { action: previousPid ? 'stop' : 'none', previousPid, reason: 'process-gone' };
     },
     addFrames(newFrames) {
-      const list = (newFrames || []).filter(f => Number.isFinite(f.ms) && f.ms > 0);
+      const list = (newFrames || []).filter(f => fin(f.ms) && f.ms > 0);
       frames.push(...list);
       const seg = segments[segments.length - 1];
       if (seg) seg.frameCount += list.length;
@@ -345,7 +315,7 @@ function createFpsCaptureController({ maxRestarts = 10, restartDelayMs = 3000 } 
     // (sessão acabando) nunca reinicia nem marca erro novo.
     noteExit({ code = null, signal = null, stderr = '', spawnError = null,
       presentMonFound = true, processAlive = false, sessionActive = true,
-      now = Date.now() } = {}) {
+      now = nowMs() } = {}) {
       const classified = classifyPresentMonError({
         stderr, exitCode: code, signal, spawnError, presentMonFound,
         pid: capturingPid, processAlive, frameCount: frames.length,
@@ -378,13 +348,13 @@ function createFpsCaptureController({ maxRestarts = 10, restartDelayMs = 3000 } 
     },
     // Texto p/ overlay: medindo / iniciando / motivo exato. Nunca FPS
     // inventado: sem quadros, fps=null.
-    status(now = Date.now()) {
+    status(now = nowMs()) {
       const rolling = rollingFps(frames);
       if (rolling) {
         return {
           fps: rolling.fps, frameMs: rolling.frameMs,
           code: 'measuring',
-          reason: 'Medindo com PresentMon (ETW, sem injeção no jogo).',
+          reason: 'Medindo com PresentMon (ETW).',
         };
       }
       if (lastError && lastError.fatal) {
@@ -401,7 +371,7 @@ function createFpsCaptureController({ maxRestarts = 10, restartDelayMs = 3000 } 
       if (noFrames) {
         return { fps: null, frameMs: null, code: noFrames.code, reason: noFrames.reason, hint: noFrames.hint };
       }
-      return { fps: null, frameMs: null, code: 'starting', reason: 'Iniciando medição de FPS com PresentMon…' };
+      return { fps: null, frameMs: null, code: 'starting', reason: 'Iniciando medição de FPS…' };
     },
     summary() { return summarizeFrames(frames); },
     // Erro final p/ resumo: null se houve resumo; senão o motivo exato.
