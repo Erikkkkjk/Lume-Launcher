@@ -1,34 +1,33 @@
-<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'self'">
+<!doctype html><html lang=pt-BR><head><meta charset=utf-8>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'">
 <title>Overlay de FPS</title>
 <style>
 /* Janela do overlay: 340x150 (main). Layout cabe nela mesmo com o
    motivo de 3 linhas: selo sob o nome, FPS à direita. */
 body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:#fff;background:transparent;overflow:hidden}
-.box{box-sizing:border-box;margin:6px;max-width:calc(100vw - 12px);background:rgba(5,8,24,.72);border:1px solid rgba(255,255,255,.35);border-radius:18px;padding:10px 15px;backdrop-filter:blur(10px)}
-.top{display:flex;justify-content:space-between;gap:12px;align-items:center}
-.left{min-width:0}
-#game{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#fps{font-size:clamp(28px,11vw,40px);font-weight:800;line-height:1;white-space:nowrap}#fps small{font-size:13px;color:#b9c2e8}
-#fps.dim{color:#8a93b8}
-#badge{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;letter-spacing:.04em;
-  border-radius:999px;padding:3px 9px;margin-top:5px;border:1px solid rgba(255,255,255,.3);color:#cbd5ff;
+.t{box-sizing:border-box;margin:6px;max-width:calc(100vw - 12px);background:rgba(5,8,24,.72);border:1px solid rgba(255,255,255,.35);border-radius:18px;padding:10px 15px;backdrop-filter:blur(10px)}
+.H{display:flex;justify-content:space-between;gap:12px;align-items:center}
+.S{min-width:0}
+#d,#ad{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#d{font-weight:700}
+#s{font-size:clamp(28px,11vw,40px);font-weight:800;line-height:1;white-space:nowrap}#s small{font-size:13px;color:#b9c2e8}
+#s.dI{color:#8a93b8}
+#w{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;letter-spacing:.04em;
+  border-radius:99px;padding:3px 9px;margin-top:5px;border:1px solid rgba(255,255,255,.3);color:#cbd5ff;
   white-space:nowrap;max-width:100%}
-#badge .dot{width:8px;height:8px;border-radius:50%;background:#8a93b8;flex:0 0 auto}
-#badge.live{color:#b7f4d2;border-color:rgba(94,234,160,.55)}#badge.live .dot{background:#5eeaa0}
-#badge.waiting{color:#ffe1a8;border-color:rgba(255,196,86,.55)}
-#badge.waiting .dot{background:#ffc456;animation:pulse 1.4s ease-in-out infinite}
-#badge.unavailable{color:#ffc4c4;border-color:rgba(255,120,120,.55)}#badge.unavailable .dot{background:#ff7878}
-@keyframes pulse{50%{opacity:.35}}
-@media(prefers-reduced-motion:reduce){#badge.waiting .dot{animation:none}}
-#meta{color:#e6ebff;font-size:12px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#status{color:#cbd5ff;font-size:12px;line-height:1.32;margin-top:3px;overflow-wrap:anywhere;
+#w .bU{width:8px;height:8px;border-radius:50%;background:#8a93b8;flex:0 0 auto}
+#w.aA{color:#b7f4d2;border-color:rgba(94,234,160,.55)}#w.aA .bU{background:#5eeaa0}
+#w.ar{color:#ffe1a8;border-color:rgba(255,196,86,.55)}
+#w.ar .bU{background:#ffc456}
+#w.X{color:#ffc4c4;border-color:rgba(255,120,120,.55)}#w.X .bU{background:#ff7878}
+#ad{color:#e6ebff;font-size:12px;margin-top:6px}
+#C{color:#cbd5ff;font-size:12px;line-height:1.32;margin-top:3px;overflow-wrap:anywhere;
   display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-#status.reason{color:#ffd9a0}
-</style></head><body>
-<div class="box"><div class="top">
-  <div class="left"><div id="game">Lume Launcher</div>
-  <span id="badge"><span class="dot"></span><span id="badgeText">Sem sessão</span></span></div>
-  <div id="fps" class="dim">— <small>FPS</small></div></div>
-<div id="meta">F9 fecha este overlay</div><div id="status">Nenhum jogo em sessão.</div></div>
-<script src="overlay.js"></script></body></html>
+#C.P{color:#ffd9a0}
+</style><body>
+<div class=t><div class=H>
+  <div class=S><div id=d>Lume Launcher</div>
+  <span id=w><span class=bU></span><span id=cM>Sem sessão</span></span></div>
+  <div id=s class=dI>— <small>FPS</small></div></div>
+<div id=ad>F9 fecha este overlay</div><div id=C>Nenhum jogo em sessão.</div></div>
+<script src="overlay.js"></script>
