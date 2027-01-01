@@ -1,0 +1,30 @@
+[
+  {
+    "appName": "Fortnite",
+    "catalogItemId": "fn-item",
+    "namespace": "fn",
+    "entitlementName": "Fortnite",
+    "entitlementType": "EXECUTABLE"
+  },
+  {
+    "appName": "GenshinImpact",
+    "catalogItemId": "gi-item",
+    "namespace": "gi",
+    "entitlementName": "Genshin Impact",
+    "entitlementType": "EXECUTABLE"
+  },
+  {
+    "appName": "FortniteDLC",
+    "catalogItemId": "dlc-item",
+    "namespace": "fn",
+    "entitlementName": "Fortnite DLC",
+    "entitlementType": "DLC"
+  },
+  {
+    "appName": "UnrealAsset",
+    "catalogItemId": "asset-item",
+    "namespace": "ue",
+    "entitlementName": "Asset",
+    "entitlementType": "EXECUTABLE"
+  }
+]
