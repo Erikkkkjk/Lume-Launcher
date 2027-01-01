@@ -24,7 +24,45 @@ function isFn(v) { return typeof v === 'function'; }
 // Apelidos curtos p/ chamadas repetidas (mesma semântica, menos bytes).
 const bool = Boolean;
 const fin = Number.isFinite;
+const num = Number;
+const txt = String;
+const isArr = Array.isArray;
+const isNan = Number.isNaN;
+const jsonStr = JSON.stringify;
+const { fromEntries } = Object;
+function isObj(v) { return bool(v) && typeof v === 'object'; }
+function isStr(v) { return typeof v === 'string'; }
+// Colapsa espaços (com/sem trim) — padrão repetido nos parsers.
+const squash = v => str(v).replace(/\s+/g, ' ');
+const squashTrim = v => squash(v).trim();
 const unique = list => [...new Set(list)];
+// Copia campos nomeados de src (com transform opcional); sem transform,
+// campo vazio vira '' — padrão `x: src.x || ''` repetido nas libs.
+const pick = (src, names, fn) => fromEntries(
+  (isArr(names) ? names : names.split(' '))
+    .map(k => [k, fn ? fn(src && src[k]) : (src && src[k]) || '']));
+// URLs exatas de arte Steam conhecidas (cache/meta/knownArt).
+const KNOWN_ART = 'tinyImage headerImage capsuleImage capsuleImageV5 iconUrl'.split(' ');
+const byName = (a, b) => a.name.localeCompare(b.name, 'pt-BR');
+const byStr = (a, b) => a.localeCompare(b, 'pt-BR');
+const HOUR = 36e5;
+// Linhas de um stream de processo filho (métricas/PresentMon).
+function onLines(stream, fn) {
+  let buffer = '';
+  stream.setEncoding('utf8');
+  stream.on('data', chunk => {
+    buffer += chunk;
+    const lines = buffer.split(/\r?\n/); buffer = lines.pop();
+    fn(lines);
+  });
+}
+// stderr de processo filho guardado só pelo rabo (diagnóstico).
+function stderrTail(child, cap) {
+  let text = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', d => { text = (text + d).slice(-cap); });
+  return () => text;
+}
 const { keys, values, entries, assign } = Object;
 // Lista 'a|b|c' de exes -> Set com '.exe' em cada nome.
 const exeSet = list => new Set(list.split('|').map(n => n + '.exe'));
@@ -92,6 +130,31 @@ function extractBalancedJson(text, start) {
   return '';
 }
 // Entrada de readdirSync com withFileTypes (ou string, nos fakes).
+// JSON embutido em página (var rgGames = [...]): acha pelo regex do
+// nome, extrai balanceado e parseia; null se não houver/ilegível.
+function embeddedJson(text, re) {
+  const m = str(text).match(re);
+  if (!m) return null;
+  try { return jsonParse(extractBalancedJson(text, m.index + m[0].length - 1)); }
+  catch { return null; }
+}
+// Sigla pelas iniciais do nome normalizado ("zenless zone zero" -> "zzz").
+const nameInitials = normalized => compactList(normalized.split(' '))
+  .map(w => (/^\d+$/.test(w) ? w : w[0])).join('');
+// Linhas .achieveRow de página de conquistas: [{tag, chunk}] em ordem.
+function achieveRows(text, extraClass = '') {
+  const rowRe = new RegExp('<div[^>]*class\\s*=\\s*["\'][^"\']*\\b(?:achieveRow'
+    + extraClass + ')\\b[^"\']*["\'][^>]*>', 'gi');
+  const starts = [];
+  let m;
+  while ((m = rowRe.exec(text))) starts.push({ index: m.index, tag: m[0] });
+  return starts.map((s, i) => ({ tag: s.tag,
+    chunk: text.slice(s.index,
+      i + 1 < starts.length ? starts[i + 1].index : undefined) }));
+}
+// Texto limpo do 1º grupo de um regex num trecho HTML ('' se não casar).
+const grabText = (chunk, re) => stripHtmlTags((chunk.match(re) || [])[1]);
+const GRAY_ICON = /_gray(\.[a-z0-9]+)(\?.*)?$/i;
 function direntName(e) { return typeof e === 'string' ? e : e && e.name; }
 function listDirSafe(fsImpl, dir) {
   try { return asArray(fsImpl.readdirSync(dir, { withFileTypes: true })); }
@@ -135,4 +198,4 @@ function stripHtmlTags(s) {
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]*>/g, ' '))
     .replace(/\s+/g, ' ').trim();
 }
-module.exports = { decodeHtmlEntities, stripHtmlTags, str, lower, strTrim, lowerTrim, asArray, nowMs, isoNow, numericAppid, chunk, uniqueCI, extractBalancedJson, direntName, listDirSafe, blankArt, errWith, singleFlight, inBatches, KEPT_LIBRARY, winJoin, winBase, winDir, enc, jsonParse, max, min, round, floor, isFn, compactList, fillEmptyFields, ART_FIELDS, bool, fin, unique, keys, values, entries, assign, exeSet, STEAM_STORE, STEAM_COMMUNITY, steamSearchUrl, steamAppDetailsUrl };
+module.exports = { num, txt, isArr, isNan, jsonStr, fromEntries, isObj, isStr, squash, squashTrim, decodeHtmlEntities, stripHtmlTags, str, lower, strTrim, lowerTrim, asArray, nowMs, isoNow, numericAppid, chunk, uniqueCI, extractBalancedJson, embeddedJson, nameInitials, achieveRows, grabText, GRAY_ICON, direntName, listDirSafe, blankArt, errWith, singleFlight, inBatches, KEPT_LIBRARY, winJoin, winBase, winDir, enc, jsonParse, max, min, round, floor, isFn, compactList, fillEmptyFields, ART_FIELDS, bool, fin, unique, keys, values, entries, assign, exeSet, STEAM_STORE, STEAM_COMMUNITY, steamSearchUrl, steamAppDetailsUrl, pick, KNOWN_ART, byName, byStr, HOUR, onLines, stderrTail };
