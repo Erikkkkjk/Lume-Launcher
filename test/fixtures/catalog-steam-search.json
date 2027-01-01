@@ -1,0 +1,5 @@
+{"items":[
+ {"id":1145360,"name":"Hades","type":"app","platforms":{"windows":true},"tiny_image":"https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/1145360/aaaa/capsule_231x87.jpg","price":{"currency":"BRL","final":2499,"initial":4999}},
+ {"id":999001,"name":"Hades - Trilha Sonora","type":"dlc","platforms":{"windows":true}},
+ {"id":999002,"name":"Hades Linux Only","type":"app","platforms":{"windows":false}}
+],"total":3}
