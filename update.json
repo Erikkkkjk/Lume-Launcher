@@ -1,8 +1,8 @@
 {
-  "version": "0.5.0",
-  "notes": "Visual novo com barra lateral, busca no topo e cor acompanhando o jogo; Continuar jogando só com o último jogo; fechar encerra tudo e reabre normalmente; nomes de jogos sempre reais; biblioteca sem lag; Epic sincronizando; overlay abre junto com o jogo e fecha com ele (F9 alterna); permissão de FPS explicada com botão; minimizar ao abrir jogo, fechar para a bandeja ou por completo e abrir com o Windows nas configurações. Pesquisa em catálogo, marcar como obtido e promoções (estilo GOG Galaxy) vêm na v0.5.1.",
+  "version": "0.5.1",
+  "notes": "Conquistas em cards com ícones, descrição e filtros para feitas e não feitas; página do jogo com requisitos mínimos da Steam e comparação da RAM do PC.",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "3b8eb4bb93c13eef0977a8dd856e7cc7eede67329897aeaf39777930da5df4f3",
+  "sha256": "e0957a248b180cb252f5c98ad2ced8fa9ca9d9725b448e2cec33d5f2b24f90db",
   "encoding": "gzip",
   "minVersion": "0.4.1"
 }

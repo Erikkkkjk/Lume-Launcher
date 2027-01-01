@@ -19,6 +19,8 @@ let lastHeroKey = '', lastDetailKey = '';
 // Enquanto aberta, ela é a tela; Esc/Voltar retorna à aba de origem.
 let gamePageId = null, lastGamePageKey = '', gamePageJustOpened = false;
 let gamePageAchLoadingId = null, gamePageAchError = '';
+let gameReqData = null, gameReqLoading = false, gameReqError = '';
+let gameAchFilter = 'all';
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 // Assinatura barata do que a tela mostra: state:updated com a mesma
 // assinatura não re-renderiza nada (166+ jogos, hover intacto).
@@ -933,6 +935,22 @@ async function fetchAchievements(id, btn) {
   if (!ok && btn?.isConnected) { btn.disabled = false; btn.textContent = label; }
   if (ok && gamePageId === id) { lastGamePageKey = ''; render(); }
 }
+async function fetchGameReqs(id) {
+  gameReqLoading = true; gameReqError = ''; gameReqData = null; lastGamePageKey = '';
+  if (gamePageId === id) render();
+  try { const r = await callApi('fetchRequirements', id); if (gamePageId === id) { if (r?.error) gameReqError = r.error; else gameReqData = r; } }
+  catch (e) { if (gamePageId === id) gameReqError = e.message || 'Não foi possível buscar os requisitos.'; }
+  finally { gameReqLoading = false; if (gamePageId === id) { lastGamePageKey = ''; render(); } }
+}
+function requirementsHtml(g) {
+  if (gameReqLoading) return '<section class="box"><h3>Requisitos mínimos</h3><p class="muted">Buscando requisitos…</p></section>';
+  const r = gameReqData;
+  if (!r || !r.available) return '<section class="box"><h3>Requisitos mínimos</h3><p class="muted">' + esc(gameReqError || r?.reason || 'Requisitos indisponíveis.') + '</p></section>';
+  const sys = r.system || {}; const ram = r.ram || {};
+  const verdict = ram.status === 'below' ? 'RAM abaixo do mínimo' : ram.status === 'meets' ? 'RAM atende ao mínimo' : 'RAM não comparável automaticamente';
+  const htmlText = value => new DOMParser().parseFromString(String(value || ''), 'text/html').body.textContent || '';
+  return '<section class="box reqBox"><h3>Requisitos mínimos</h3><b>' + esc(verdict) + '</b><div class="reqPc"><span>CPU: ' + esc(sys.cpu || 'não identificada') + '</span><span>RAM: ' + Number(sys.ramGb || 0).toLocaleString('pt-BR') + ' GB</span><span>GPU: ' + esc((sys.gpu || []).join(', ') || 'não identificada') + '</span></div><pre class="reqText">' + esc(htmlText(r.minimum) || 'Não informado') + '</pre><p class="muted small">A comparação automática cobre RAM. CPU e GPU precisam ser comparadas manualmente; isto não garante que o jogo rode.</p></section>';
+}
 // Busca silenciosa ao abrir a página do jogo: conquistas frescas sem
 // toast a cada abertura; erro aparece na própria seção de conquistas.
 async function fetchAchievementsOnOpen(id) {
@@ -973,6 +991,7 @@ function achItemHtml(x, full) {
       : `<span class="achIcoFallback" aria-hidden="true">${ico(done ? 'trophy' : 'lock')}</span>`}
     <div><b>${esc(x.name || 'Conquista')}</b>
     ${x.description ? `<p>${esc(x.description)}</p>` : ''}
+    <span class="achState">${done ? 'Feita' : 'Não feita'}</span>
     ${when ? `<p class="achWhen">Desbloqueada em ${when}</p>` : ''}</div></div>`;
 }
 // Conquistas: completa na página do jogo (full: todas, desbloqueadas e
@@ -997,7 +1016,12 @@ function achievementsHtml(g, btnId = 'achBtn', { full = false } = {}) {
     if (full) {
       // Total desconhecido: o cabeçalho já diz "X desbloqueadas".
       return `${reason}${d.total ? bar : ''}
-        <div class="gpAchGrid">${sorted.map(x => achItemHtml(x, true)).join('')}</div>
+        <div class="achFilters" role="group" aria-label="Filtrar conquistas">
+          <button data-ach-filter="all" class="${gameAchFilter === 'all' ? 'active' : ''}">Todas · ${sorted.length}</button>
+          <button data-ach-filter="unlocked" class="${gameAchFilter === 'unlocked' ? 'active' : ''}">Feitas · ${sorted.filter(x => x.achieved).length}</button>
+          <button data-ach-filter="locked" class="${gameAchFilter === 'locked' ? 'active' : ''}">Não feitas · ${sorted.filter(x => !x.achieved).length}</button>
+        </div>
+        <div class="gpAchGrid">${(gameAchFilter === 'unlocked' ? sorted.filter(x => x.achieved) : gameAchFilter === 'locked' ? sorted.filter(x => !x.achieved) : sorted).map(x => achItemHtml(x, true)).join('') || '<p class="muted">Nenhuma conquista nesta categoria.</p>'}</div>
         <div class="achActions">${btn}</div>`;
     }
     const shown = sorted.slice(0, 6);
@@ -1476,6 +1500,7 @@ function openGamePage(id) {
   render();
   // Conquistas frescas ao abrir, pela mesma API do painel lateral.
   fetchAchievementsOnOpen(id);
+  fetchGameReqs(id);
 }
 function leaveGamePage() {
   gamePageId = null; gamePageAchError = '';
@@ -1504,7 +1529,8 @@ function renderGamePage(g) {
     g.logo || '', g.cover || '', artUrls(g, 'hero')[0] || '',
     g.description || '',
     JSON.stringify(g.lastSession || null),
-    JSON.stringify(g.achievements || null),
+    JSON.stringify(g.achievements || null), gameAchFilter,
+    gameReqLoading, JSON.stringify(gameReqData), gameReqError,
     g.achievementsSummary?.unlocked ?? '', g.achievementsSummary?.total ?? '',
     achError(g) || '', gamePageAchError,
     gamePageAchLoadingId === g.id ? 1 : 0,
@@ -1564,6 +1590,7 @@ function renderGamePage(g) {
       </section>
       <div class="gpSide">
         ${fpsPermHtml()}
+        ${requirementsHtml(g)}
         ${sessionSectionHtml(g)}
         ${dlcHtml(g)}
       </div>
@@ -1576,6 +1603,7 @@ function renderGamePage(g) {
   if (gpRemove) gpRemove.onclick = () => removeGame(g);
   const gpAch = $('gpAchBtn');
   if (gpAch) gpAch.onclick = () => fetchAchievements(g.id, gpAch);
+  $('gamePageBody').querySelectorAll('[data-ach-filter]').forEach(b => b.onclick = () => { gameAchFilter = b.dataset.achFilter; lastGamePageKey = ''; render(); });
   const logoImg = $('gpLogo');
   if (logoImg) logoImg.onerror = () => {
     const h = document.createElement('h1');

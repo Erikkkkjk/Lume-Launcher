@@ -9,6 +9,7 @@ for (const [name, channel] of Object.entries({
   removeGameFolder: 'game:remove-folder', toggleFavorite: 'game:favorite',
   saveSettings: 'settings:save', requestFpsElevation: 'fps:request-elevation',
   fetchAchievements: 'game:achievements',
+  fetchRequirements: 'game:requirements',
   connectSteam: 'account:steam-connect', disconnectSteam: 'account:steam-disconnect',
   connectEpic: 'account:epic-connect', disconnectEpic: 'account:epic-disconnect',
   syncAccounts: 'account:sync', getUpdate: 'update:get',
