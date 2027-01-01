@@ -3,11 +3,11 @@
 // e similares (INI). Parsers tolerantes: formato varia por emulador/versão.
 const fs = require('fs');
 const path = require('path');
-const { decodeHtmlEntities, stripHtmlTags } = require('./text');
+const { decodeHtmlEntities, stripHtmlTags, str, strTrim, asArray, nowMs, direntName, numericAppid, uniqueCI, extractBalancedJson, listDirSafe, winJoin, enc, jsonParse, floor, isFn, bool, fin, keys, values, entries, STEAM_COMMUNITY } = require('./text');
 
 const truthy = v => v === true || v === 1 || /^(1|true|yes)$/i.test(String(v).trim());
 function normEntry(apiName, achieved, unlockTime, extra = {}) {
-  const out = { apiName: String(apiName), achieved: Boolean(achieved),
+  const out = { apiName: String(apiName), achieved: bool(achieved),
     unlockTime: Number(unlockTime) > 0 ? Number(unlockTime) : null };
   // Metadados quando a fonte traz (Hydra DB / schema): nome, descrição, ícones.
   for (const f of ['name', 'description', 'icon', 'iconGray']) {
@@ -27,7 +27,7 @@ function summarizeAchievements(list, opts = {}) {
   const items = (list || []).filter(Boolean);
   const unlocked = items.filter(a => a.achieved).length;
   const schemaTotal = Number(opts.schemaTotal ?? opts.total);
-  if (Number.isFinite(schemaTotal) && schemaTotal > 0) {
+  if (fin(schemaTotal) && schemaTotal > 0) {
     return { unlocked, total: schemaTotal, totalKnown: true };
   }
   if (!items.length) return { unlocked: 0, total: 0, totalKnown: false };
@@ -40,7 +40,7 @@ function summarizeAchievements(list, opts = {}) {
 }
 // Goldberg/GSE achievements.json: {ACH:{earned,earned_time}} ou lista.
 function parseGoldbergJson(text) {
-  let j; try { j = JSON.parse(text); } catch { return []; }
+  let j; try { j = jsonParse(text); } catch { return []; }
   const src = Array.isArray(j) ? j : (j.achievements || j);
   if (Array.isArray(src)) {
     return src.filter(a => a && (a.name || a.apiName || a.id)).map(a => {
@@ -53,7 +53,7 @@ function parseGoldbergJson(text) {
     });
   }
   if (!src || typeof src !== 'object') return [];
-  return Object.entries(src).map(([k, v]) => {
+  return entries(src).map(([k, v]) => {
     // Formato enxuto de alguns emuladores: {ACH: true} / {ACH: 1}.
     if (typeof v === 'boolean' || typeof v === 'string') return normEntry(k, truthy(v), null);
     if (typeof v === 'number') return normEntry(k, v > 0, v > 1e9 ? v : null);
@@ -75,7 +75,7 @@ function parseAchievementsIni(text) {
     out.set(name, normEntry(name, achieved || (prev && prev.achieved),
       time || (prev && prev.unlockTime)));
   };
-  for (const raw of String(text || '').split(/\r?\n/)) {
+  for (const raw of str(text).split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith(';') || line.startsWith('#') || line.startsWith('//')) continue;
     const sec = line.match(/^\[(.+)\]$/);
@@ -86,7 +86,7 @@ function parseAchievementsIni(text) {
     if (section && !GROUP_SECTIONS.test(section)) {
       if (/^(achieved|unlocked|earned|isachieved|state)$/i.test(key)) put(section, truthy(val));
       else if (/^(unlocktime|unlockedat|earnedtime|time|date)$/i.test(key)) {
-        const t = /^\d+$/.test(val) ? Number(val) : Math.floor(Date.parse(val) / 1000);
+        const t = /^\d+$/.test(val) ? Number(val) : floor(Date.parse(val) / 1000);
         put(section, out.get(section)?.achieved, t > 0 ? t : null);
       }
     } else if (/^[A-Za-z0-9_.\- ]+$/.test(key) && /^(0|1|true|false)$/i.test(val)
@@ -116,68 +116,61 @@ function diffUnlocked(prev, next) {
 // versão/grupo): Documentos Públicos\Steam\<EMU>, Documentos Públicos\<EMU>,
 // APPDATA\<EMU>, Documentos\<EMU>, ProgramData[\Steam]\<EMU>, LOCALAPPDATA\<EMU>
 // (OnlineFix em especial usa ProgramData\OnlineFix\<appid>).
-const EMUS = ['CODEX', 'RUNE', 'EMPRESS', 'OnlineFix', 'SmartSteamEmu',
-  'ALI213', '3DM', '3DMGAME', 'CreamAPI', 'SKIDROW', 'FLT', 'Razor1911', 'HOODLUM'];
-const GOLDBERG_DIRS = ['Goldberg SteamEmu Saves', 'GSE Saves'];
+const EMUS = 'CODEX|RUNE|EMPRESS|OnlineFix|SmartSteamEmu|ALI213|3DM|3DMGAME|CreamAPI|SKIDROW'.split('|');
+const GOLDBERG_DIRS = 'Goldberg SteamEmu Saves|GSE Saves'.split('|');
 function envDirs(env = {}) {
   return {
     roaming: env.APPDATA, local: env.LOCALAPPDATA,
     programData: env.ProgramData || env.PROGRAMDATA,
-    publicDocs: env.PUBLIC ? path.win32.join(env.PUBLIC, 'Documents') : '',
-    docs: env.USERPROFILE ? path.win32.join(env.USERPROFILE, 'Documents') : '',
+    publicDocs: env.PUBLIC ? winJoin(env.PUBLIC, 'Documents') : '',
+    docs: env.USERPROFILE ? winJoin(env.USERPROFILE, 'Documents') : '',
   };
 }
 // Pastas-base (sem o appid) onde emuladores guardam conquistas por appid.
+// add(...partes): junta caminho Windows só se todas as partes existem.
+const pathAdder = list => (...parts) => {
+  if (parts.every(Boolean)) list.push(winJoin(...parts));
+};
 function achievementBaseDirs(env = {}) {
   const { roaming, local, programData, publicDocs, docs } = envDirs(env);
   const bases = [];
-  const add = (...parts) => { if (parts.every(Boolean)) bases.push(path.win32.join(...parts)); };
+  const add = pathAdder(bases);
   for (const base of [roaming, local]) for (const dir of GOLDBERG_DIRS) add(base, dir);
   for (const emu of EMUS) {
-    add(publicDocs, 'Steam', emu);
-    add(publicDocs, emu);
-    add(roaming, emu);
-    add(roaming, 'Steam', emu);
-    add(docs, emu);
-    add(programData, 'Steam', emu);
-    add(programData, emu);
-    add(local, emu);
+    for (const base of [[publicDocs, 'Steam'], [publicDocs], [roaming],
+      [roaming, 'Steam'], [docs], [programData, 'Steam'], [programData],
+      [local]]) add(...base, emu);
   }
-  return [...new Set(bases.map(b => b.toLowerCase()))].map(lower =>
-    bases.find(b => b.toLowerCase() === lower));
+  return uniqueCI(bases);
 }
 // Arquivos de conquista dentro da pasta de um appid (Windows é
 // case-insensitive: Achievements.ini/Stats/stats caem no mesmo caminho).
-const APPID_FILES = [['achievements.ini'], ['achievements.json'],
-  ['Stats', 'achievements.ini'], ['Stats', 'achievements.json']];
+const APPID_FILES = ['achievements.ini', 'achievements.json',
+  'Stats/achievements.ini', 'Stats/achievements.json'];
 // Pastas conhecidas dos emuladores (Windows). appid pode ser '' (só pasta do jogo).
 function candidateFiles(env = {}, appid = '', installLocation = '') {
   const files = [];
-  const add = (...parts) => { if (parts.every(Boolean)) files.push(path.win32.join(...parts)); };
+  const add = pathAdder(files);
   if (appid) {
     for (const base of achievementBaseDirs(env)) {
-      for (const rel of APPID_FILES) add(base, String(appid), ...rel);
+      for (const rel of APPID_FILES) add(base, String(appid), rel);
     }
   }
   if (installLocation) {
-    add(installLocation, 'achievements.ini');
-    add(installLocation, 'achievements.json');
-    add(installLocation, 'steam_settings', 'achievements.json');
-    add(installLocation, 'steam_settings', 'achievements.ini');
-    add(installLocation, 'steam_settings', 'stats', 'achievements.json');
-    add(installLocation, 'stats', 'achievements.ini');
-    add(installLocation, 'stats', 'achievements.json');
-    add(installLocation, 'OnlineFix.ini');
-    add(installLocation, 'SmartSteamEmu.ini');
+    for (const rel of ['achievements.ini', 'achievements.json',
+      'steam_settings/achievements.json', 'steam_settings/achievements.ini',
+      'steam_settings/stats/achievements.json', 'stats/achievements.ini',
+      'stats/achievements.json', 'OnlineFix.ini', 'SmartSteamEmu.ini']) {
+      add(installLocation, rel);
+    }
   }
-  return [...new Set(files.map(f => f.toLowerCase()))].map(lower =>
-    files.find(f => f.toLowerCase() === lower));
+  return uniqueCI(files);
 }
 function fileExists(fsImpl, p) {
   try {
-    if (typeof fsImpl.existsSync === 'function') return Boolean(fsImpl.existsSync(p));
-    if (typeof fsImpl.statSync === 'function') return Boolean(fsImpl.statSync(p));
-    if (typeof fsImpl.accessSync === 'function') { fsImpl.accessSync(p); return true; }
+    if (isFn(fsImpl.existsSync)) return bool(fsImpl.existsSync(p));
+    if (isFn(fsImpl.statSync)) return bool(fsImpl.statSync(p));
+    if (isFn(fsImpl.accessSync)) { fsImpl.accessSync(p); return true; }
   } catch { return false; }
   return false;
 }
@@ -190,23 +183,19 @@ function discoverLocalAchievementAppIds(env = {}, fsImpl = fs) {
   const MAX_PER_BASE = 500, MAX_APPIDS = 1000;
   const out = {};
   for (const base of achievementBaseDirs(env)) {
-    let entries;
-    try { entries = fsImpl.readdirSync(base, { withFileTypes: true }); } catch { continue; }
-    if (!Array.isArray(entries)) continue;
-    for (const entry of entries.slice(0, MAX_PER_BASE)) {
-      const name = typeof entry === 'string' ? entry : entry && entry.name;
+    for (const entry of listDirSafe(fsImpl, base).slice(0, MAX_PER_BASE)) {
+      const name = direntName(entry);
       if (!name || !/^\d+$/.test(String(name))) continue;
-      if (entry && typeof entry.isDirectory === 'function' && !entry.isDirectory()) continue;
+      if (entry && isFn(entry.isDirectory) && !entry.isDirectory()) continue;
       const appid = String(name);
-      if (!out[appid] && Object.keys(out).length >= MAX_APPIDS) continue;
-      const dir = path.win32.join(base, appid);
+      if (!out[appid] && keys(out).length >= MAX_APPIDS) continue;
+      const dir = winJoin(base, appid);
       const found = APPID_FILES
-        .map(rel => path.win32.join(dir, ...rel))
+        .map(rel => winJoin(dir, rel))
         .filter(f => fileExists(fsImpl, f));
       if (!found.length) continue;
       const prev = out[appid] || [];
-      out[appid] = [...new Set([...prev, ...found].map(f => f.toLowerCase()))]
-        .map(lower => [...prev, ...found].find(f => f.toLowerCase() === lower));
+      out[appid] = uniqueCI([...prev, ...found]);
     }
   }
   return out;
@@ -217,15 +206,15 @@ function discoverLocalAchievementAppIds(env = {}, fsImpl = fs) {
 function detectAppIdInInstallDir(installLocation, fsImpl = fs) {
   if (!installLocation) return '';
   const read = rel => {
-    try { return String(fsImpl.readFileSync(path.win32.join(installLocation, ...rel), 'utf8')); }
+    try { return String(fsImpl.readFileSync(winJoin(installLocation, rel), 'utf8')); }
     catch { return ''; }
   };
-  for (const rel of [['steam_appid.txt'], ['steam_settings', 'steam_appid.txt']]) {
+  for (const rel of ['steam_appid.txt', 'steam_settings/steam_appid.txt']) {
     const m = read(rel).match(/^\s*(\d{2,10})\s*$/m);
     if (m) return m[1];
   }
-  for (const rel of [['OnlineFix.ini'], ['SmartSteamEmu.ini'], ['cream_api.ini'],
-    ['steam_settings', 'configs.app.ini']]) {
+  for (const rel of ['OnlineFix.ini', 'SmartSteamEmu.ini', 'cream_api.ini',
+    'steam_settings/configs.app.ini']) {
     const text = read(rel);
     const m = text.match(/^\s*(?:RealAppId|FakeAppId|AppId|appid)\s*=\s*"?(\d{2,10})"?/im);
     if (m) return m[1];
@@ -244,34 +233,16 @@ function detectAppIdInInstallDir(installLocation, fsImpl = fs) {
 // extraímos entradas gameAchievements (nada de token/auth do Hydra).
 function hydraDataDirs(env = {}) {
   const dirs = [];
-  const add = (...parts) => { if (parts.every(Boolean)) dirs.push(path.win32.join(...parts)); };
+  const add = pathAdder(dirs);
   for (const base of [env.APPDATA, env.LOCALAPPDATA]) {
-    for (const name of ['hydralauncher', 'hydra', 'Hydra']) add(base, name);
+    add(base, 'hydralauncher');
   }
-  return [...new Set(dirs.map(d => d.toLowerCase()))]
-    .map(lower => dirs.find(d => d.toLowerCase() === lower));
-}
-function extractJsonObject(text, start) {
-  let depth = 0, inStr = false, esc = false;
-  for (let i = start; i < text.length; i++) {
-    const c = text[i];
-    if (inStr) {
-      if (esc) esc = false;
-      else if (c === '\\') esc = true;
-      else if (c === '"') inStr = false;
-      continue;
-    }
-    if (c === '"') inStr = true;
-    else if (c === '{' || c === '[') depth++;
-    else if (c === '}' || c === ']') { depth--; if (depth === 0) return text.slice(start, i + 1); }
-  }
-  return '';
+  return uniqueCI(dirs);
 }
 function hydraEntryToList(value) {
   if (!value || typeof value !== 'object') return [];
-  const defs = Array.isArray(value.achievements) ? value.achievements : [];
-  const unlocked = Array.isArray(value.unlockedAchievements)
-    ? value.unlockedAchievements : [];
+  const defs = asArray(value.achievements);
+  const unlocked = asArray(value.unlockedAchievements);
   const unlockedByName = new Map(unlocked
     .filter(u => u && (u.name || u.apiName))
     .map(u => [String(u.name || u.apiName), u]));
@@ -280,7 +251,7 @@ function hydraEntryToList(value) {
     if (!d || !(d.name || d.apiName)) continue;
     const apiName = String(d.name || d.apiName);
     const u = unlockedByName.get(apiName);
-    out.set(apiName, normEntry(apiName, Boolean(u),
+    out.set(apiName, normEntry(apiName, bool(u),
       u ? (u.unlockTime || u.unlock_time) : null,
       { name: d.displayName || d.title || '', description: d.description || '',
         icon: d.icon || d.iconUrl || '', iconGray: d.icongray || d.iconGray || '' }));
@@ -294,7 +265,7 @@ function hydraEntryToList(value) {
 }
 // Extrai {appid: lista} de um texto (log do LevelDB ou JSON exportado).
 function parseHydraAchievementsText(text) {
-  const s = String(text || '');
+  const s = str(text);
   const out = {};
   const keyRe = /gameAchievements[!:"'\s]*steam[:!](\d{2,10})/g;
   let m;
@@ -302,19 +273,19 @@ function parseHydraAchievementsText(text) {
     const appid = m[1];
     const brace = s.indexOf('{', m.index + m[0].length);
     if (brace < 0 || brace - m.index > 200) continue;
-    const raw = extractJsonObject(s, brace);
+    const raw = extractBalancedJson(s, brace);
     if (!raw) continue;
     let value = null;
-    try { value = JSON.parse(raw); } catch { continue; }
+    try { value = jsonParse(raw); } catch { continue; }
     const list = hydraEntryToList(value);
     if (list.length) out[appid] = mergeAchievements([out[appid] || [], list]);
   }
-  if (Object.keys(out).length) return out;
+  if (keys(out).length) return out;
   // JSON puro: {"steam:730": {...}} ou {"730": {...}}.
   try {
-    const j = JSON.parse(s);
+    const j = jsonParse(s);
     if (j && typeof j === 'object' && !Array.isArray(j)) {
-      for (const [k, v] of Object.entries(j)) {
+      for (const [k, v] of entries(j)) {
         const id = (k.match(/(\d{2,10})$/) || [])[1];
         if (!id) continue;
         const list = hydraEntryToList(v);
@@ -330,7 +301,7 @@ let hydraCache = { at: 0, key: '', data: null };
 function scanHydraAchievements(env = {}, fsImpl = fs, opts = {}) {
   const dirs = hydraDataDirs(env);
   const cacheKey = dirs.join('|').toLowerCase();
-  const now = Date.now();
+  const now = nowMs();
   if (!opts.force && fsImpl === fs && hydraCache.data
     && hydraCache.key === cacheKey && now - hydraCache.at < 60000) {
     return hydraCache.data;
@@ -339,15 +310,13 @@ function scanHydraAchievements(env = {}, fsImpl = fs, opts = {}) {
   let budget = opts.maxTotalBytes || 64 * 1024 * 1024;
   const visit = (dir, depth) => {
     if (depth > 3 || budget <= 0) return;
-    let entries = [];
-    try { entries = fsImpl.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const e of (entries || []).slice(0, 300)) {
-      const name = typeof e === 'string' ? e : e.name;
+    for (const e of listDirSafe(fsImpl, dir).slice(0, 300)) {
+      const name = direntName(e);
       if (!name) continue;
-      const full = path.win32.join(dir, name);
-      const isDir = e && typeof e.isDirectory === 'function' && e.isDirectory();
+      const full = winJoin(dir, name);
+      const isDir = e && isFn(e.isDirectory) && e.isDirectory();
       if (isDir) {
-        if (/^(cache|code cache|gpucache|shadercache|crashpad|blob_storage|service worker)$/i.test(name)) continue;
+        if (/^((code |gpu|shader)?cache|crashpad|blob_storage|service worker)$/i.test(name)) continue;
         visit(full, depth + 1);
         continue;
       }
@@ -360,7 +329,7 @@ function scanHydraAchievements(env = {}, fsImpl = fs, opts = {}) {
       try { text = String(fsImpl.readFileSync(full, 'latin1')); } catch { continue; }
       if (!text.includes('gameAchievements')) continue;
       const parsed = parseHydraAchievementsText(text);
-      const ids = Object.keys(parsed);
+      const ids = keys(parsed);
       if (!ids.length) continue;
       files.push(full);
       for (const id of ids) {
@@ -374,29 +343,27 @@ function scanHydraAchievements(env = {}, fsImpl = fs, opts = {}) {
   return data;
 }
 function readHydraAchievements(env, appid, fsImpl = fs, opts = {}) {
-  const id = String(appid || '').trim();
+  const id = strTrim(appid);
   if (!/^\d+$/.test(id)) {
     return { list: [], files: [], found: false,
-      reason: 'Sem appid identificado, não dá para casar com os dados do Hydra.' };
+      reason: 'Sem appid p/ casar com o Hydra.' };
   }
   const { byAppid, files } = opts.data || scanHydraAchievements(env, fsImpl, opts);
   const list = byAppid[id] || [];
   return { list, files: list.length ? files : [], found: list.length > 0,
     reason: list.length ? ''
-      : 'O Hydra não tem conquistas guardadas para este jogo no AppData dele (ou o banco dele está comprimido).' };
+      : 'O Hydra não tem conquistas deste jogo.' };
 }
 function installDirAchievementFiles(installLocation, fsImpl = fs) {
   if (!installLocation) return [];
   const out = [];
   const walk = (dir, depth) => {
     if (depth > 2 || out.length > 40) return;
-    let entries = [];
-    try { entries = fsImpl.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const e of (entries || []).slice(0, 300)) {
-      const name = typeof e === 'string' ? e : e.name;
+    for (const e of listDirSafe(fsImpl, dir).slice(0, 300)) {
+      const name = direntName(e);
       if (!name) continue;
-      const full = path.win32.join(dir, name);
-      if (e && typeof e.isDirectory === 'function' && e.isDirectory()) {
+      const full = winJoin(dir, name);
+      if (e && isFn(e.isDirectory) && e.isDirectory()) {
         if (!/^(saved|saves|logs?|cache|content|engine|binaries)$/i.test(name)) walk(full, depth + 1);
       } else if (/^achievements?\.(ini|json)$/i.test(name)) out.push(full);
     }
@@ -407,8 +374,7 @@ function installDirAchievementFiles(installLocation, fsImpl = fs) {
 // Lê emuladores + pasta do jogo + Hydra DB; devolve lista mesclada,
 // arquivos, fontes e — sem fonte — o motivo p/ a UI explicar.
 function readLocalAchievements(env, appid, installLocation, fsImpl = fs, opts = {}) {
-  const detectedAppid = /^\d+$/.test(String(appid || ''))
-    ? String(appid) : detectAppIdInInstallDir(installLocation, fsImpl);
+  const detectedAppid = numericAppid(appid) || detectAppIdInInstallDir(installLocation, fsImpl);
   const lists = [], found = [], sources = [];
   const emuFiles = candidateFiles(env, detectedAppid, installLocation);
   const extraFiles = installDirAchievementFiles(installLocation, fsImpl)
@@ -434,11 +400,9 @@ function readLocalAchievements(env, appid, installLocation, fsImpl = fs, opts = 
   const list = mergeAchievements(lists);
   let reason = '';
   if (!list.length) {
-    reason = 'Nenhum arquivo de conquistas achado nos lugares dos emuladores '
-      + '(Goldberg/GSE, CODEX, RUNE, EMPRESS, OnlineFix, SmartSteamEmu, SKIDROW, ALI213, 3DMGAME, CreamAPI), '
-      + 'na pasta do jogo nem nos dados do Hydra. '
-      + (detectedAppid ? '' : 'Também não identifiquei o appid deste jogo (nem pelo nome, nem na pasta dele), o que limita a busca. ')
-      + 'Se o emulador não grava conquistas em arquivo, não há o que mostrar.';
+    reason = 'Nenhum arquivo de conquistas nos emuladores, na pasta do jogo nem no Hydra. '
+      + (detectedAppid ? '' : 'Também não identifiquei o appid. ')
+      + 'Se o emulador não grava em arquivo, não há o que mostrar.';
     if (hydraReason) reason += ` (${hydraReason})`;
   }
   return { list, files: found, sources, appid: detectedAppid, reason,
@@ -457,7 +421,7 @@ function readLocalAchievements(env, appid, installLocation, fsImpl = fs, opts = 
 // exibido em inglês ("First Blood") e nome localizado: sem acento,
 // CamelCase separado, sem prefixo ACH_/achievement_.
 function normalizeAchievementName(s) {
-  return String(s || '')
+  return str(s)
     .replace(/([a-z])([A-Z])/g, '$1 $2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -466,11 +430,11 @@ function normalizeAchievementName(s) {
     .replace(/\s+/g, ' ').trim();
 }
 function iconKey(url) {
-  const base = String(url || '').split(/[?#]/)[0].split('/').pop() || '';
+  const base = str(url).split(/[?#]/)[0].split('/').pop() || '';
   return base.toLowerCase().replace(/_gray(\.[a-z0-9]+)$/i, '$1');
 }
 function iconPair(src) {
-  const url = decodeHtmlEntities(String(src || '').trim());
+  const url = decodeHtmlEntities(strTrim(src));
   if (!url) return { icon: '', iconGray: '' };
   const gray = /_gray(\.[a-z0-9]+)(\?.*)?$/i.test(url);
   return {
@@ -484,7 +448,7 @@ function iconPair(src) {
 //   unlockTime:null}] deduplicadas por nome normalizado. Página de
 // login/privada/erro (sem achieveRow) devolve [] — nunca inventa total.
 function parseSteamAchievementSchemaPage(html) {
-  const text = String(html || '');
+  const text = str(html);
   const rowRe = /<div[^>]*class\s*=\s*["'][^"']*\bachieveRow\b[^"']*["'][^>]*>/gi;
   const starts = [];
   let m;
@@ -512,13 +476,13 @@ function parseSteamAchievementSchemaPage(html) {
   return out;
 }
 function steamAchievementSchemaUrls(appid, opts = {}) {
-  const id = String(appid || '').trim();
+  const id = strTrim(appid);
   if (!/^\d+$/.test(id)) return [];
   const lang = opts.language === undefined ? 'portuguese' : opts.language;
-  const q = lang ? `?l=${encodeURIComponent(lang)}` : '';
+  const q = lang ? `?l=${enc(lang)}` : '';
   return [
-    `https://steamcommunity.com/stats/${id}/achievements/${q}`,
-    `https://steamcommunity.com/app/${id}/achievements${q}`,
+    `${STEAM_COMMUNITY}/stats/${id}/achievements/${q}`,
+    `${STEAM_COMMUNITY}/app/${id}/achievements${q}`,
   ];
 }
 // Cruza schema (defs) com desbloqueadas locais. Casamento, nesta ordem
@@ -538,13 +502,14 @@ function mergeSchemaWithLocal(schemaList, localList) {
       iconGray: d.iconGray || d.icongray || '' }));
   const local = (localList || []).filter(Boolean);
   const unlockedLocal = local.filter(a => a.achieved).length;
+  const localItem = a => ({
+    apiName: a.apiName || '', name: a.name || str(a.apiName).replace(/_/g, ' '),
+    description: a.description || '', achieved: bool(a.achieved),
+    unlockTime: a.unlockTime || null,
+    icon: a.icon || '', iconGray: a.iconGray || a.icongray || '',
+  });
   if (!schema.length) {
-    const list = local.map(a => ({
-      apiName: a.apiName || '', name: a.name || String(a.apiName || '').replace(/_/g, ' '),
-      description: a.description || '', achieved: Boolean(a.achieved),
-      unlockTime: a.unlockTime || null,
-      icon: a.icon || '', iconGray: a.iconGray || a.icongray || '',
-    }));
+    const list = local.map(localItem);
     return { list, unlocked: unlockedLocal, total: null, totalKnown: false,
       schemaFound: false,
       summary: { unlocked: unlockedLocal, total: null, totalKnown: false } };
@@ -560,12 +525,12 @@ function mergeSchemaWithLocal(schemaList, localList) {
   const matched = new Map(); // idx do schema -> entrada local
   const unmatched = [];
   for (const a of local) {
-    const keys = [
+    const matchKeys = [
       `n:${normalizeAchievementName(a.apiName)}`,
       `n:${normalizeAchievementName(a.name)}`,
       `i:${iconKey(a.icon || a.iconGray || a.icongray)}`,
     ].filter(k => k.length > 2);
-    let idx = keys.map(k => byKey.get(k)).find(v => v !== undefined);
+    let idx = matchKeys.map(k => byKey.get(k)).find(v => v !== undefined);
     if (idx !== undefined && matched.has(idx)) {
       // Segundo local p/ a mesma def: fica o desbloqueado/mais completo.
       const prev = matched.get(idx);
@@ -580,21 +545,15 @@ function mergeSchemaWithLocal(schemaList, localList) {
     const pair = iconPair(d.icon || d.iconGray || (a && (a.icon || a.iconGray)) || '');
     return {
       apiName: (a && a.apiName) || d.apiName || '',
-      name: d.name || (a && a.name) || String(d.apiName || '').replace(/_/g, ' '),
+      name: d.name || (a && a.name) || str(d.apiName).replace(/_/g, ' '),
       description: d.description || (a && a.description) || '',
-      achieved: Boolean(a && a.achieved),
+      achieved: bool(a && a.achieved),
       unlockTime: a ? (a.unlockTime || null) : null,
       icon: d.icon || (a && a.icon) || pair.icon,
       iconGray: d.iconGray || d.icongray || (a && (a.iconGray || a.icongray)) || pair.iconGray,
     };
   });
-  for (const a of unmatched) {
-    list.push({ apiName: a.apiName || '',
-      name: a.name || String(a.apiName || '').replace(/_/g, ' '),
-      description: a.description || '', achieved: Boolean(a.achieved),
-      unlockTime: a.unlockTime || null,
-      icon: a.icon || '', iconGray: a.iconGray || a.icongray || '' });
-  }
+  for (const a of unmatched) list.push(localItem(a));
   const unlocked = list.filter(a => a.achieved).length;
   const total = schema.length + unmatched.length;
   return { list, unlocked, total, totalKnown: true, schemaFound: true,
@@ -607,10 +566,10 @@ async function fetchFnText(fetchFn, url) {
   if (typeof res === 'string') return { ok: true, status: 200, text: res };
   if (!res || typeof res !== 'object') return { ok: false, status: 0, text: '' };
   let text = '';
-  if (typeof res.text === 'function') text = await res.text();
+  if (isFn(res.text)) text = await res.text();
   else text = res.text || res.data || res.body || res.html || '';
   const status = Number(res.status || (res.ok === false ? 0 : 200));
-  return { ok: res.ok !== false && status < 400, status, text: String(text || '') };
+  return { ok: res.ok !== false && status < 400, status, text: str(text) };
 }
 // Busca o schema público (sem chave). Tenta stats/ e depois app/;
 // busca também em inglês (opts.alsoEnglish, padrão true quando o
@@ -618,10 +577,10 @@ async function fetchFnText(fetchFn, url) {
 // guardando englishName em cada def (casamento por ícone/posição).
 // Nunca lança: falha de rede/login devolve schemaFound:false, list:[].
 async function fetchSteamAchievementSchema(appid, fetchFn, opts = {}) {
-  const id = String(appid || '').trim();
+  const id = strTrim(appid);
   const empty = { appid: id, list: [], total: null, totalKnown: false,
     schemaFound: false, sourceUrl: '', urlsTried: [] };
-  if (!/^\d+$/.test(id) || typeof fetchFn !== 'function') return empty;
+  if (!/^\d+$/.test(id) || !isFn(fetchFn)) return empty;
   const urlsTried = [];
   const tryUrls = async language => {
     for (const url of steamAchievementSchemaUrls(id, { language })) {
@@ -668,12 +627,12 @@ async function fetchLocalAchievementsWithSchema(appid, localList, fetchFn, opts 
     schema = schemaMeta.list;
   }
   const merged = mergeSchemaWithLocal(schema, local);
-  return { ...merged, appid: String(appid || ''),
+  return { ...merged, appid: str(appid),
     source: merged.schemaFound ? 'steam-schema+local' : 'local',
     sourceUrl: schemaMeta ? schemaMeta.sourceUrl : '',
     localSummary: summarizeAchievements(local),
     reason: merged.schemaFound ? ''
-      : 'Não consegui buscar a lista completa de conquistas na página pública da Steam; mostrando só as desbloqueadas locais.' };
+      : 'Sem a lista completa da Steam; só as desbloqueadas locais.' };
 }
 module.exports = {
   parseGoldbergJson, parseAchievementsIni, parseAchievementFile,
