@@ -1,31 +1,30 @@
-// ADIADO p/ v0.5.1 (não entra no pacote da v0.5.0: main/preload/UI do
-// Descobrir foram removidos p/ caber no limite do payload; este arquivo
-// fica no fonte, fora do asar — ver scripts/build-app.js).
-// Catálogo estilo GOG Galaxy: busca pública sem chave nas
-// três lojas já usadas p/ arte (Steam storesearch + appdetails
-// price_overview, Epic GraphQL searchStore com price, GOG catalog).
-// Preço SÓ quando a fonte traz — sem preço na resposta, price=null,
-// nunca número inventado. Parsers puros + orquestração com fetchJson
-// injetado (main passa o dele: Chromium primeiro, Node reserva).
+// Catálogo estilo GOG Galaxy (v0.5.2): busca pública sem chave nas
+// três lojas (Steam storesearch + appdetails price_overview, Epic
+// GraphQL searchStore com price, GOG catalog). Preço SÓ quando a fonte
+// traz — sem preço na resposta, price=null, nunca número inventado.
+// Parsers puros + orquestração com fetchJson injetado pelo main
+// (fetchJson(url, opts, timeoutMs) -> {ok, status, json}).
 const { steamCoverUrls } = require('./games');
-const { epicKeyImagesToArt, gogCatalogUrl, cleanArtSearchName } = require('./art');
+const { epicKeyImagesToArt, gogCatalogUrl, cleanArtSearchName, EPIC_SEARCH_QUERY, EPIC_GRAPHQL_URL } = require('./art');
+const { strTrim, str, errWith, enc, round, bool, entries, STEAM_STORE, steamSearchUrl, steamAppDetailsUrl } = require('./text');
 
 const LIMIT = 8; // por fonte; a UI mostra o conjunto
 const money = (currency, final, initial, formatted) => {
   if (final == null || Number.isNaN(Number(final))) return null;
   const f = Number(final), i = initial == null ? f : Number(initial);
   return { currency: currency || 'BRL', final: f, initial: i,
-    discountPercent: i > 0 && f < i ? Math.round((1 - f / i) * 100) : 0,
-    formatted: formatted || (f === 0 ? 'Grátis' : '') };
+    discountPercent: i > 0 && f < i ? round((1 - f / i) * 100) : 0,
+    formatted: formatted || (f === 0 ? 'Grátis'
+      : (currency === 'BRL' ? `R$ ${f.toFixed(2).replace('.', ',')}` : '')) };
 };
-const result = (r) => ({ ...r, onSale: Boolean(r.price && r.price.discountPercent > 0) });
+const result = (r) => ({ ...r, onSale: bool(r.price && r.price.discountPercent > 0) });
 
 // ---------- Steam ----------
 function parseSteamSearch(json) {
   const items = (json && Array.isArray(json.items)) ? json.items : [];
   const out = [];
   for (const it of items) {
-    const appid = String((it && it.id) || '').trim();
+    const appid = strTrim((it && it.id));
     if (!/^\d+$/.test(appid) || !it.name) continue;
     if (it.type && it.type !== 'app') continue; // DLC fora do catálogo
     if (it.platforms && it.platforms.windows === false) continue;
@@ -37,7 +36,7 @@ function parseSteamSearch(json) {
     out.push(result({ id: `steam:${appid}`, source: 'steam', appid,
       name: String(it.name), cover: art.cover, hero: art.hero,
       header: art.header, icon: art.icon, price: p,
-      url: `https://store.steampowered.com/app/${appid}/` }));
+      url: `${STEAM_STORE}/app/${appid}/` }));
     if (out.length >= LIMIT) break;
   }
   return out;
@@ -46,7 +45,7 @@ function parseSteamSearch(json) {
 // Steam aceita p/ vários appids de uma vez) -> { appid: price }.
 function parseSteamPrices(json) {
   const out = {};
-  for (const [appid, node] of Object.entries(json || {})) {
+  for (const [appid, node] of entries(json || {})) {
     const po = node && node.success && node.data && node.data.price_overview;
     if (!po) continue;
     const p = money(po.currency, po.final / 100, po.initial / 100,
@@ -60,13 +59,14 @@ function parseSteamPrices(json) {
 }
 
 // ---------- Epic ----------
-const EPIC_CATALOG_QUERY = 'query searchStoreQuery($keywords:String!,$count:Int,$country:String,$locale:String){Catalog{searchStore(keywords:$keywords,count:$count,category:"games/edition/base|bundles/games",country:$country,locale:$locale,sortBy:"relevancy",sortDir:"DESC"){elements{title id namespace offerType keyImages{type url} categories{path} productSlug urlSlug price(country:$country){totalPrice{discountPrice originalPrice currencyCode} fmtPrice(locale:$locale){discountPrice originalPrice}}}}}}';
+// Mesma busca da arte (art.js) + preço: derivada p/ não duplicar a query.
+const EPIC_CATALOG_QUERY = EPIC_SEARCH_QUERY.replace('urlSlug}}}}',
+  'urlSlug price(country:"BR"){totalPrice{discountPrice originalPrice currencyCode} fmtPrice(locale:"pt-BR"){discountPrice originalPrice}}}}}}');
 function epicCatalogSearchRequest(query) {
-  return { url: 'https://store.epicgames.com/graphql', method: 'POST',
+  return { url: EPIC_GRAPHQL_URL, method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query: EPIC_CATALOG_QUERY, variables: {
-      keywords: cleanArtSearchName(query), count: LIMIT,
-      country: 'BR', locale: 'pt-BR' } }) };
+    body: JSON.stringify({ query: EPIC_CATALOG_QUERY,
+      variables: { k: cleanArtSearchName(query) } }) };
 }
 function parseEpicSearch(json) {
   const elements = json && json.data && json.data.Catalog
@@ -75,23 +75,24 @@ function parseEpicSearch(json) {
   const out = [];
   for (const el of elements) {
     if (!el || !el.title || !el.id) continue;
-    const cats = (el.categories || []).map(c => String(c.path || ''));
+    const cats = (el.categories || []).map(c => str(c.path));
     if (cats.some(c => /^(addons|dlc)/.test(c))
-      || /^(ADD_ON|DLC)$/i.test(String(el.offerType || ''))) continue;
+      || /^(ADD_ON|DLC)$/i.test(str(el.offerType))) continue;
     const art = epicKeyImagesToArt(el.keyImages, el.title);
     const tp = el.price && el.price.totalPrice;
     // discountPrice/originalPrice vêm em centavos; fmtPrice já formatado.
     const p = tp ? money(tp.currencyCode, tp.discountPrice / 100,
       tp.originalPrice / 100,
       (el.price.fmtPrice && el.price.fmtPrice.discountPrice) || '') : null;
-    const slug = String(el.productSlug || el.urlSlug || '').replace(/\/home$/, '');
+    const slug = str(el.productSlug || el.urlSlug).replace(/\/home$/, '');
+    const first = kind => (art[kind] || [])[0] || '';
     out.push(result({ id: `epic:${el.namespace || ''}:${el.id}`, source: 'epic',
-      namespace: String(el.namespace || ''), offerId: String(el.id),
+      namespace: str(el.namespace), offerId: String(el.id),
       name: String(el.title),
-      cover: (art.cover || [])[0] || '', hero: (art.hero || [])[0] || '',
-      header: (art.header || [])[0] || '', icon: (art.icon || [])[0] || '',
+      cover: first('cover'), hero: first('hero'),
+      header: first('header'), icon: first('icon'),
       price: p,
-      url: slug ? `https://store.epicgames.com/pt-BR/p/${slug}` : 'https://store.epicgames.com/pt-BR/' }));
+      url: 'https://store.epicgames.com/pt-BR/' + (slug ? `p/${slug}` : '') }));
     if (out.length >= LIMIT) break;
   }
   return out;
@@ -105,7 +106,7 @@ function parseGogPrice(p) {
   if (!price || typeof price !== 'object') return null;
   const num = v => {
     if (typeof v === 'number') return v;
-    let s = String(v || '');
+    let s = str(v);
     // "R$ 1.299,99" (pt) x "19.99" (embed): vírgula decide o formato.
     s = s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s;
     const m = s.match(/-?\d+(\.\d+)?/);
@@ -113,9 +114,9 @@ function parseGogPrice(p) {
   };
   // embed: {amount, baseAmount, finalAmount, discountPercentage, symbol}
   if (price.finalAmount != null || price.amount != null) {
-    const fin = num(price.finalAmount ?? price.amount);
+    const amount = num(price.finalAmount ?? price.amount);
     const base = num(price.baseAmount ?? price.finalAmount ?? price.amount);
-    const r = money(price.currency || 'BRL', fin, base,
+    const r = money(price.currency || 'BRL', amount, base,
       typeof price.final === 'string' ? price.final : '');
     if (r && Number(price.discountPercentage) > 0) {
       r.discountPercent = Number(price.discountPercentage);
@@ -141,52 +142,50 @@ function parseGogSearch(json) {
   for (const p of products) {
     if (!p || !p.title || (p.productType && p.productType !== 'game')) continue;
     out.push(result({ id: `gog:${p.id || p.slug}`, source: 'gog',
-      gogId: String(p.id || ''), slug: String(p.slug || ''),
+      gogId: str(p.id), slug: str(p.slug),
       name: String(p.title),
       cover: p.coverVertical || '', hero: p.galaxyBackgroundImage || p.coverHorizontal || '',
       header: p.coverHorizontal || '', icon: p.logo || '',
       price: parseGogPrice(p),
-      url: p.slug ? `https://www.gog.com/pt/game/${p.slug}` : 'https://www.gog.com/pt' }));
+      url: 'https://www.gog.com/pt' + (p.slug ? `/game/${p.slug}` : '') }));
     if (out.length >= LIMIT) break;
   }
   return out;
 }
 
 // ---------- busca nas três fontes ----------
-// Devolve {results, errors:[pt-BR]}. Fonte que falha não derruba as
-// outras; erro entra em errors com o nome da loja.
+// Devolve {results, errors:{steam?,epic?,gog?}} (mensagem pt-BR por
+// fonte que falhou). Fonte que falha não derruba as outras.
 async function searchCatalog(query, fetchJson) {
-  const q = String(query || '').trim().slice(0, 80);
-  if (q.length < 2) return { results: [], errors: [] };
-  const errors = [];
-  const run = async (label, fn) => {
+  const q = strTrim(query).slice(0, 80);
+  if (q.length < 2) return { results: [], errors: {} };
+  const errors = {};
+  const run = async (key, label, fn) => {
     try {
       const r = await fn();
       if (r == null) throw new Error('formato');
       return r;
     } catch (e) {
-      errors.push(e && e.status
+      errors[key] = e && e.status
         ? `${label} respondeu HTTP ${e.status} na busca.`
-        : `Não consegui buscar na ${label} agora.`);
+        : `Não consegui buscar na ${label} agora.`;
       return [];
     }
   };
   const get = async (url, opts) => {
     const { ok, status, json } = await fetchJson(url, opts || {}, 12000);
-    if (!ok) throw Object.assign(new Error('http'), { status });
+    if (!ok) throw errWith('http', { status });
     return json;
   };
   const [steam, epic, gog] = await Promise.all([
-    run('Steam', async () => {
-      const json = await get('https://store.steampowered.com/api/storesearch/'
-        + `?term=${encodeURIComponent(q)}&l=portuguese&cc=BR`);
+    run('steam', 'Steam', async () => {
+      const json = await get(steamSearchUrl(q));
       const list = parseSteamSearch(json);
       // Preço completo (com desconto) num pedido só p/ os appids achados.
       if (list.length) {
         try {
           const prices = parseSteamPrices(await get(
-            'https://store.steampowered.com/api/appdetails?appids='
-            + `${list.map(g => g.appid).join(',')}&filters=price_overview&cc=br&l=portuguese`));
+            steamAppDetailsUrl(list.map(g => g.appid).join(','), 'price_overview')));
           for (const g of list) {
             if (prices[g.appid]) { g.price = prices[g.appid]; g.onSale = g.price.discountPercent > 0; }
           }
@@ -194,13 +193,13 @@ async function searchCatalog(query, fetchJson) {
       }
       return list;
     }),
-    run('Epic', async () => {
+    run('epic', 'Epic', async () => {
       const req = epicCatalogSearchRequest(q);
       const json = await get(req.url, { method: req.method,
         headers: req.headers, body: req.body });
       return parseEpicSearch(json);
     }),
-    run('GOG', async () => parseGogSearch(await get(
+    run('gog', 'GOG', async () => parseGogSearch(await get(
       `${gogCatalogUrl(q, { limit: LIMIT })}&locale=pt-BR&currencyCode=BRL&countryCode=BR`))),
   ]);
   // Promoções primeiro dentro de cada fonte já é ordem da loja; aqui só
