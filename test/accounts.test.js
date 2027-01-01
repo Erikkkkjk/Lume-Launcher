@@ -412,3 +412,57 @@ test('dedupeAccountGames: provisório e definitivo do mesmo jogo fundem', () => 
   assert.equal(A.accountGameKey({ id: 'epic:Fortnite', source: 'epic' }),
     'epic:app:fortnite');
 });
+
+// ---------- v0.5.3: horas das lojas em campos claros ----------
+test('horas Steam: vêm do rgGames; ausente = null, zero informado = 0', () => {
+  const semHoras = A.parseSteamGamesPage(
+    'var rgGames = [{"appid":10,"name":"Sem Horas"},'
+    + '{"appid":20,"name":"Zero Horas","playtime_forever":0}];');
+  assert.equal(semHoras[0].playtimeMinutes, null); // não inventa 0
+  assert.equal(semHoras[1].playtimeMinutes, 0);
+  const games = A.steamAccountGames(['730', '10'], {
+    730: { name: 'Counter-Strike 2', playtimeMinutes: 12345 },
+    10: { name: 'Sem Horas', playtimeMinutes: null },
+  });
+  const cs2 = games.find(g => g.appid === '730');
+  assert.equal(cs2.accountPlaytimeMinutes, 12345);
+  assert.equal(cs2.playtimeMinutes, 12345);
+  assert.equal(cs2.storeHours, 205.8);
+  assert.equal(cs2.storePlaytimeSource, 'steam');
+  const sem = games.find(g => g.appid === '10');
+  assert.equal(sem.playtimeMinutes, null);
+  assert.equal(sem.storeHours, null);
+  assert.equal(sem.storePlaytimeSource, null);
+  assert.deepEqual(A.storePlaytimeFields(-5, 'steam'),
+    { accountPlaytimeMinutes: null, playtimeMinutes: null,
+      storeHours: null, storePlaytimeSource: null });
+});
+test('horas Epic: entitlement não traz; library-service preenche ou null', () => {
+  const ents = A.parseEpicEntitlements(fxj('epic-entitlements.json'));
+  const games = A.epicAccountGames(ents, A.parseEpicCatalog(fxj('epic-catalog.json')));
+  assert.ok(games.every(g => g.accountPlaytimeMinutes === null
+    && g.storeHours === null && g.storePlaytimeSource === null));
+  assert.match(A.epicPlaytimeUrl('conta1'), /playtime\/account\/conta1\/all$/);
+  // totalTime em segundos -> minutos; sem tempo/sem id ficam fora.
+  assert.deepEqual(A.parseEpicPlaytime(fxj('epic-playtime.json')),
+    { fortnite: 6000, genshinimpact: 90 });
+  const withHours = A.applyEpicPlaytime(
+    [{ name: 'Fortnite', appid: 'Fortnite' }, { name: 'Outro', appid: 'Outro' }],
+    fxj('epic-playtime.json'));
+  assert.equal(withHours[0].accountPlaytimeMinutes, 6000);
+  assert.equal(withHours[0].storeHours, 100);
+  assert.equal(withHours[0].storePlaytimeSource, 'epic');
+  assert.equal(withHours[1].accountPlaytimeMinutes, undefined); // intacto
+  assert.deepEqual(A.parseEpicPlaytime(null), {});
+});
+test('horas herdadas no sync mantêm campos claros sincronizados', () => {
+  const prev = A.steamAccountGames(['730'],
+    { 730: { name: 'Counter-Strike 2', playtimeMinutes: 600 } });
+  const next = A.steamAccountGames(['730'],
+    { 730: { name: 'Counter-Strike 2', playtimeMinutes: null } });
+  const { games } = A.replaceAccountGames(prev, next);
+  assert.equal(games[0].accountPlaytimeMinutes, 600);
+  assert.equal(games[0].playtimeMinutes, 600);
+  assert.equal(games[0].storeHours, 10);
+  assert.equal(games[0].storePlaytimeSource, 'steam');
+});
