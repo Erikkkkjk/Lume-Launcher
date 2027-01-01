@@ -57,4 +57,6 @@ jobs:
         if: steps.check.outputs.exists != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --win nsis --x64 --publish always
+        run: |
+          node scripts/build-app.js
+          npx electron-builder --win nsis --x64 --publish always
