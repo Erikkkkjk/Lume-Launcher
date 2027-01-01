@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const {
   compareVersions, sha256Hex, verifySha256, validateManifest, evaluateManifest,
   manifestMirrorUrls, packageMirrorUrls, describeUpdateError, updateError,
-  payloadFileName, isStalePayloadFileName, sanitizeErrorCode,
+  payloadFileName, sanitizeErrorCode,
 } = require('../src/lib/updater');
 
 test('compareVersions: maior, menor, igual e prefixo v', () => {
@@ -62,7 +62,7 @@ test('espelhos do manifesto: raw, jsDelivr e API do GitHub, nessa ordem', () => 
   assert.equal(mirrors[2].headers.Accept, 'application/vnd.github.raw+json');
 });
 
-test('espelhos do pacote: asarUrl primeiro, depois os conhecidos, sem repetir', () => {
+test('espelhos do pacote: canônico main/updates primeiro, manifesto por último', () => {
   const known = packageMirrorUrls(
     'https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64');
   assert.deepEqual(known.map(m => m.url), [
@@ -70,9 +70,13 @@ test('espelhos do pacote: asarUrl primeiro, depois os conhecidos, sem repetir', 
     'https://cdn.jsdelivr.net/gh/Erikkkkjk/Lume-Launcher@main/updates/app.asar.b64',
     'https://api.github.com/repos/Erikkkkjk/Lume-Launcher/contents/updates/app.asar.b64?ref=main',
   ]);
-  const custom = packageMirrorUrls('https://exemplo.com/pacote.b64');
-  assert.equal(custom[0].url, 'https://exemplo.com/pacote.b64');
-  assert.equal(custom.length, 4);
+  // Manifesto apontando p/ outro lugar (commit fixado): o caminho
+  // canônico continua na lista, na frente; o endereço dele vai atrás.
+  const pinned = packageMirrorUrls(
+    'https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/abc123/updates/app.asar.b64');
+  assert.equal(pinned.length, 4);
+  assert.match(pinned[0].url, /\/main\/updates\/app\.asar\.b64$/);
+  assert.match(pinned[3].url, /\/abc123\/updates\/app\.asar\.b64$/);
   assert.equal(packageMirrorUrls('').length, 3);
 });
 
@@ -100,15 +104,6 @@ test('payloadFileName: nunca termina em .asar (bug Invalid package)', () => {
   assert.equal(payloadFileName('0.4.1'), 'app-0.4.1.bin');
 });
 
-test('isStalePayloadFileName: só payloads antigos app-*.asar', () => {
-  assert.equal(isStalePayloadFileName('app-0.3.3.asar'), true);
-  assert.equal(isStalePayloadFileName('app-0.4.0.ASAR'), true);
-  assert.equal(isStalePayloadFileName('app-0.4.1.bin'), false);
-  assert.equal(isStalePayloadFileName('apply-update.ps1'), false);
-  assert.equal(isStalePayloadFileName('lume-launcher-data.json'), false);
-  assert.equal(isStalePayloadFileName(''), false);
-});
-
 test('describeUpdateError: não vaza caminho do usuário', () => {
   const err = new Error('Invalid package C:\\Users\\Erikz\\AppData\\Roaming\\Lume Launcher\\updates\\app-0.3.3.asar');
   assert.equal(describeUpdateError(err), 'pacote inválido');
@@ -123,14 +118,14 @@ const { buildApplyBatchScript, parseUpdateResult, startupUpdateMessage } =
 test('buildApplyBatchScript: relança em todos os caminhos, com log e resultado', () => {
   const script = buildApplyBatchScript();
   // Marcador de início: o app só fecha depois de ver isso.
-  assert.match(script, /echo iniciado>"%LUME_UPDATE_MARKER%"/);
+  assert.match(script, /echo iniciado>"%LU_MARKER%"/);
   // Espera o processo antigo pelo PID, com timeout.
-  assert.match(script, /tasklist \/FI "PID eq %LUME_UPDATE_PID%"/);
-  assert.match(script, /WAITED% GEQ 90/);
+  assert.match(script, /tasklist \/FI "PID eq %LU_PID%"/);
+  assert.match(script, /W% GEQ 90/);
   // Backup, troca e conferência de tamanho.
-  assert.match(script, /copy \/Y "%LUME_UPDATE_TARGET%" "%BACKUP%"/);
-  assert.match(script, /copy \/Y "%LUME_UPDATE_SOURCE%" "%LUME_UPDATE_TARGET%"/);
-  assert.match(script, /SRC_SIZE%"=="%DST_SIZE%/);
+  assert.match(script, /copy \/Y "%LU_TARGET%" "%B%"/);
+  assert.match(script, /copy \/Y "%LU_SOURCE%" "%LU_TARGET%"/);
+  assert.match(script, /SS%"=="%DS%/);
   // Falha restaura o backup e grava resultado; sucesso grava resultado.
   assert.match(script, /"status":"failed"/);
   assert.match(script, /"status":"success"/);
@@ -139,7 +134,7 @@ test('buildApplyBatchScript: relança em todos os caminhos, com log e resultado'
   // depois do bloco de falha; sucesso cai direto no rótulo).
   assert.match(script, /goto relaunch/);
   assert.match(script, /:relaunch\r\n>>"%LOG%" echo relancando/);
-  assert.match(script, /start "" "%LUME_UPDATE_EXE%"/);
+  assert.match(script, /start "" "%LU_EXE%"/);
   // Nenhum caminho do usuário embutido: tudo por variável de ambiente.
   assert.ok(!/[A-Za-z]:\\/.test(script), 'script não pode conter caminho absoluto');
   assert.ok(!/powershell/i.test(script), 'sem PowerShell no aplicador');
@@ -173,4 +168,103 @@ test('startupUpdateMessage: sucesso, falha e aplicador que não concluiu', () =>
   assert.match(
     startupUpdateMessage(null, { from: '0.4.2', to: '0.4.3' }, '0.4.3'), /sucesso/);
   assert.equal(startupUpdateMessage(null, null, '0.4.3'), null);
+});
+
+// ---------- v0.5.2: manifesto/payload dessincronizados ----------
+const zlib = require('zlib');
+const { collectManifests, tryMirrors, decodePackage } =
+  require('../src/lib/updater');
+
+const b64gzip = buf => zlib.gzipSync(buf).toString('base64');
+const manifestJson = (version, sha256, extra = {}) => JSON.stringify({
+  version, notes: '', sha256, encoding: 'gzip', minVersion: '0.4.1',
+  asarUrl: 'https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/commitvelho/updates/app.asar.b64',
+  ...extra,
+});
+
+test('validateManifest: encoding desconhecido e credencial na URL rejeitam', () => {
+  const hash = sha256Hex(Buffer.from('x'));
+  const base = { version: '0.5.2', sha256: hash,
+    asarUrl: 'https://exemplo.com/app.asar.b64' };
+  assert.equal(validateManifest({ ...base, encoding: 'gzip' }).encoding, 'gzip');
+  assert.equal(validateManifest(base).encoding, 'raw');
+  assert.throws(() => validateManifest({ ...base, encoding: 'brotli' }),
+    /encoding/);
+  assert.throws(() => validateManifest({ ...base, sha256: 'abc' }), /sha256/);
+  assert.throws(() => validateManifest({
+    ...base, asarUrl: 'https://user:pass@exemplo.com/app.asar.b64' }), /https/);
+  assert.equal(validateManifest({ ...base, version: 'v0.5.2' }).version, '0.5.2');
+});
+
+test('simulação: manifesto 0.5.1 quebrado num espelho, acha 0.5.2 íntegro', async () => {
+  const asar = Buffer.from('asar novo da 0.5.2');
+  const good = manifestJson('0.5.2', sha256Hex(asar));
+  // 0.5.1 dessincronizado: sha que não bate com pacote nenhum e
+  // encoding que o atualizador não conhece.
+  const broken = manifestJson('0.5.1', 'f'.repeat(64), { encoding: 'zip' });
+  const byUrl = new Map();
+  const mirrors = manifestMirrorUrls();
+  byUrl.set(mirrors[0].url, broken); // raw em cache com o quebrado
+  byUrl.set(mirrors[1].url, good); // jsDelivr já com o novo
+  // API fora do ar.
+  const fetchText = async url => {
+    if (!byUrl.has(url)) throw updateError('HTTP 503');
+    return byUrl.get(url);
+  };
+  const { manifest, failures } = await collectManifests(mirrors, fetchText);
+  assert.equal(manifest.version, '0.5.2');
+  assert.equal(evaluateManifest('0.5.1', manifest), 'update');
+  assert.equal(failures.length, 2);
+  // Pacote: canônico raw serve pacote velho (hash diverge, descarta),
+  // jsDelivr serve o íntegro.
+  const pkgMirrors = packageMirrorUrls(manifest.asarUrl);
+  const pkgByUrl = new Map([
+    [pkgMirrors[0].url, b64gzip(Buffer.from('asar velho'))],
+    [pkgMirrors[1].url, b64gzip(asar)],
+  ]);
+  const got = await tryMirrors(pkgMirrors,
+    async url => {
+      if (!pkgByUrl.has(url)) throw updateError('HTTP 404');
+      return pkgByUrl.get(url);
+    },
+    text => decodePackage(text, manifest));
+  assert.deepEqual(got, asar);
+});
+
+test('simulação: hash errado em todos os espelhos descarta e erra por espelho', async () => {
+  const manifest = validateManifest(JSON.parse(
+    manifestJson('0.5.2', sha256Hex(Buffer.from('esperado')))));
+  const mirrors = packageMirrorUrls(manifest.asarUrl);
+  await assert.rejects(
+    tryMirrors(mirrors,
+      async () => b64gzip(Buffer.from('outra coisa')),
+      text => decodePackage(text, manifest)),
+    err => {
+      assert.equal(err.failures.length, mirrors.length);
+      assert.ok(err.failures.every(f => f.code === 'hash não confere'));
+      // Código final curto, sem URL/caminho vazado.
+      const code = describeUpdateError(err);
+      assert.match(code, /GitHub raw: hash não confere/);
+      assert.ok(!/https?:|commitvelho|C:\\/.test(code));
+      return true;
+    });
+  // gzip ilegível também é pacote inválido, não exceção crua.
+  assert.throws(() => decodePackage('!!!não-é-base64-gzip!!!', manifest),
+    /pacote/);
+});
+
+test('simulação: minVersion respeitado e manifesto velho válido não esconde o novo', async () => {
+  const asar = Buffer.from('asar');
+  const mirrors = manifestMirrorUrls();
+  const texts = new Map([
+    [mirrors[0].url, manifestJson('0.5.1', 'a'.repeat(64))], // válido, velho
+    [mirrors[1].url, manifestJson('0.5.2', sha256Hex(asar),
+      { minVersion: '0.5.0' })],
+  ]);
+  const { manifest } = await collectManifests(mirrors,
+    async url => texts.get(url));
+  assert.equal(manifest.version, '0.5.2');
+  assert.equal(evaluateManifest('0.4.9', manifest), 'needs-full');
+  assert.equal(evaluateManifest('0.5.0', manifest), 'update');
+  assert.equal(evaluateManifest('0.5.2', manifest), 'none');
 });
