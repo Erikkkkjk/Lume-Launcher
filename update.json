@@ -1,8 +1,8 @@
 {
-  "version": "0.5.1",
-  "notes": "Conquistas em cards com ícones, descrição e filtros para feitas e não feitas; página do jogo com requisitos mínimos da Steam e comparação da RAM do PC.",
-  "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/81765de8e563c861355b84f314f3fbdba33cb6f4/updates/app.asar.b64",
-  "sha256": "5914034377a74a9e16eb0dabcc6bcaaa8f017fc06660ac9a2ad57c269c50948a",
+  "version": "0.5.2",
+  "notes": "Atualizador consertado; Loja estilo GOG Galaxy com pesquisa na Steam, Epic e GOG, promoções com preço da loja, marcar como adquirido e informar o caminho do jogo; página do jogo estilo Steam com detalhes, imagens, tamanho, requisitos e avaliação de se roda no seu PC; conquistas com progresso, conjuntos, cards, filtros e busca; detecção de jogos abertos fora do launcher com horas e overlay F9.",
+  "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
+  "sha256": "a89ccf4600e304e6c639c8a3f94568246666739aa135dc0aaa7c9efb35a04de8",
   "encoding": "gzip",
   "minVersion": "0.4.1"
 }
