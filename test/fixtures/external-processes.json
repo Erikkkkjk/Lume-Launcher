@@ -1,0 +1,14 @@
+{"games":[
+  {"id":"steam:1145360","name":"Hades","appid":"1145360","exePath":"D:\\SteamLibrary\\steamapps\\common\\Hades\\x64\\Hades.exe","installDir":"D:\\SteamLibrary\\steamapps\\common\\Hades"},
+  {"id":"manual:moon","name":"Moon Sweepers","exePath":"C:\\Jogos\\MoonSweepers\\MoonSweepers.exe","installDir":"C:\\Jogos\\MoonSweepers"},
+  {"id":"steam:730","name":"Counter-Strike 2","appid":"730"}
+ ],
+ "processes":[
+  {"pid":100,"name":"steam.exe","path":"C:\\Program Files (x86)\\Steam\\steam.exe"},
+  {"pid":200,"name":"Hades.exe","path":"D:\\SteamLibrary\\steamapps\\common\\Hades\\x64\\Hades.exe"},
+  {"pid":201,"name":"CrashReporter.exe","path":"D:\\SteamLibrary\\steamapps\\common\\Hades\\CrashReporter.exe"},
+  {"pid":300,"name":"EasyAntiCheat.exe","path":"C:\\Jogos\\MoonSweepers\\EasyAntiCheat.exe"},
+  {"pid":301,"name":"MoonSweepersLauncher.exe","path":"C:\\Jogos\\MoonSweepers\\MoonSweepersLauncher.exe"},
+  {"pid":400,"name":"cs2.exe","path":"D:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive\\game\\bin\\cs2.exe"},
+  {"pid":500,"name":"Lume Launcher.exe","path":"C:\\Users\\Erik\\AppData\\Local\\Lume Launcher\\Lume Launcher.exe"}
+ ]}
