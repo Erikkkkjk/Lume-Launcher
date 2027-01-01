@@ -1,0 +1,62 @@
+{
+  "fn-item": {
+    "title": "Fortnite",
+    "namespace": "fn",
+    "categories": [
+      {
+        "path": "games"
+      }
+    ],
+    "releaseInfo": [
+      {
+        "appId": "Fortnite",
+        "platform": [
+          "Windows"
+        ]
+      }
+    ],
+    "keyImages": [
+      {
+        "type": "DieselGameBoxTall",
+        "url": "https://cdn/fn-tall.jpg"
+      },
+      {
+        "type": "DieselStoreFrontWide",
+        "url": "https://cdn/fn-wide.jpg"
+      }
+    ]
+  },
+  "gi-item": {
+    "title": "Genshin Impact",
+    "namespace": "gi",
+    "categories": [
+      {
+        "path": "games"
+      }
+    ],
+    "releaseInfo": [
+      {
+        "appId": "GenshinImpact",
+        "platform": [
+          "Windows"
+        ]
+      }
+    ],
+    "keyImages": [
+      {
+        "type": "Thumbnail",
+        "url": "https://cdn/gi-thumb.jpg"
+      }
+    ]
+  },
+  "dlc-item": {
+    "title": "Fortnite DLC",
+    "namespace": "fn",
+    "categories": [
+      {
+        "path": "addons"
+      }
+    ],
+    "keyImages": []
+  }
+}
