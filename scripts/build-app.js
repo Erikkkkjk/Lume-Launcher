@@ -187,6 +187,17 @@ const MANGLE_PROPS = new RegExp('^('
   'lastF9Source|watcherRunning|watcherReady|lastWatcherAt',
   'frameCount|knownPaths|watcherError|lastResult|achCandidates',
   'achMtimes|achCheckedAt|controller|snapshot|steamKnownArt|steamDetails',
+  // Auditoria 2027-01-01 (enxugamento): retornos/opts internos de
+  // sessão/FPS/catálogo/scan e métodos internos — nenhum cruza IPC,
+  // store JSON ou API externa (conferido uso a uso em main+libs).
+  'known|stats|roots|fresh|stale|ageMs|frames|columns|limit|action',
+  'schemaFound|sourceUrl|urlsTried|matchedName|weight|valid',
+  'needsRefresh|hasRefreshToken|record|knownName|exact|parentRelated',
+  'explicitName|startedAfter|drives|extraFolders|onProgress|maxDepth',
+  'fsImpl|artOnly|toggle|reset|noteProcess|polling|achSnapshot',
+  'summary|library|collectDepth|progressEvery|currentRoot',
+  'hydraFolders|userFolders|includeHydraLibrary|includeHydraFolders',
+  'hydraLibraryDirs|seenExe',
 ].join('|') + ')$');
 async function bundleEntry(rel) {
   const result = await esbuild.build({
