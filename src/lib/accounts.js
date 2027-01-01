@@ -1,7 +1,7 @@
 // Contas Steam/Epic: parsers puros (sem rede/Electron) p/ testar com fixtures.
 const { steamCoverUrls, isSteamTool, isUselessSteamName, prettifyAppName,
   parseSteamAppDetails } = require('./games');
-const { decodeHtmlEntities, stripHtmlTags, str, lower, strTrim, lowerTrim, asArray, nowMs, chunk, extractBalancedJson, numericAppid, KEPT_LIBRARY, enc, jsonParse, max, min, floor, fillEmptyFields, ART_FIELDS, bool, unique, values, entries, STEAM_COMMUNITY } = require('./text');
+const { decodeHtmlEntities, stripHtmlTags, str, lower, strTrim, lowerTrim, asArray, nowMs, chunk, extractBalancedJson, numericAppid, KEPT_LIBRARY, enc, jsonParse, max, min, floor, fillEmptyFields, ART_FIELDS, bool, unique, values, entries, STEAM_COMMUNITY, num, txt, isArr, isNan, fromEntries, isObj, isStr, compactList, pick, byName, byStr, HOUR, embeddedJson, achieveRows, grabText, GRAY_ICON } = require('./text');
 
 // ---------- Steam ----------
 // Login é só pela página oficial numa partição persistente (main.js);
@@ -20,49 +20,53 @@ function steamProvisionalName() {
 // aqui — quem monta a biblioteca (steamAccountGames) decide.
 function parseDynamicStoreUserdata(input) {
   let data = input;
-  if (typeof input === 'string') {
+  if (isStr(input)) {
     try { data = jsonParse(input); } catch {
       // Texto não-JSON (ex.: HTML de login) ou JSON truncado: tenta resgatar
       // só o array rgOwnedApps, que é uma lista simples de números.
       const m = input.match(/"rgOwnedApps"\s*:\s*\[([0-9,\s]*)\]/);
       if (!m) return [];
-      data = { rgOwnedApps: m[1].split(',').map(s => s.trim()).filter(Boolean) };
+      data = { rgOwnedApps: compactList(m[1].split(',').map(s => s.trim())) };
     }
   }
   return uniqueAppids(asArray(data && data.rgOwnedApps));
 }
-const numOrNull = v => (v == null || v === '' || Number.isNaN(Number(v)) ? null : Number(v));
+const numOrNull = v => (v == null || v === '' || isNan(num(v)) ? null : num(v));
 // Appids numéricos únicos, na ordem (rgOwnedApps e afins).
 function uniqueAppids(list) {
-  const seen = new Set(), out = [];
-  for (const v of list || []) {
-    const id = String(v == null ? '' : v).trim();
-    if (/^\d+$/.test(id) && !seen.has(id)) { seen.add(id); out.push(id); }
-  }
-  return out;
+  return unique((list || []).map(v => txt(v ?? '').trim())
+    .filter(id => /^\d+$/.test(id)));
+}
+// Horas da conta em campos claros e iguais nas duas lojas:
+// accountPlaytimeMinutes/playtimeMinutes (minutos ou null = a loja não
+// informou; 0 = informou zero), storeHours (h, 1 casa, ou null) e
+// storePlaytimeSource ('steam'|'epic'|null). Nunca inventa número.
+function storePlaytimeFields(minutes, source) {
+  const m = numOrNull(minutes);
+  const known = m != null && m >= 0;
+  return { accountPlaytimeMinutes: known ? m : null,
+    playtimeMinutes: known ? m : null,
+    storeHours: known ? Math.round(m / 6) / 10 : null,
+    storePlaytimeSource: known ? source : null };
 }
 const metaGetter = metaByAppid => id =>
   (metaByAppid instanceof Map ? metaByAppid.get(id) : metaByAppid[id]) || {};
 // steamcommunity.com/my/games?tab=all (logado) embute `var rgGames = [...]`.
 function parseSteamGamesPage(html) {
-  const text = str(html);
-  const m = text.match(/rgGames\s*=\s*\[/);
-  if (!m) return [];
-  const raw = extractBalancedJson(text, m.index + m[0].length - 1);
-  if (!raw) return [];
-  let list; try { list = jsonParse(raw); } catch { return []; }
-  if (!Array.isArray(list)) return [];
+  const list = embeddedJson(html, /rgGames\s*=\s*\[/);
+  if (!isArr(list)) return [];
   const byId = new Map();
   for (const g of list) {
-    if (!g || typeof g !== 'object') continue;
-    const appid = String(g.appid ?? g.appId ?? g.id ?? '').trim();
+    if (!isObj(g)) continue;
+    const appid = txt(g.appid ?? g.appId ?? g.id ?? '').trim();
     if (!/^\d+$/.test(appid)) continue;
-    const ach = (g.achievements && typeof g.achievements === 'object') ? g.achievements : {};
+    const ach = (isObj(g.achievements)) ? g.achievements : {};
     const entry = {
       appid,
       name: str(g.name),
+      // Sem campo de horas = null (desconhecido), nunca 0 inventado.
       playtimeMinutes: numOrNull(g.playtime_forever ?? g.playtimeForever
-        ?? g.playtime_minutes ?? g.playtimeMinutes ?? g.playtime) ?? 0,
+        ?? g.playtime_minutes ?? g.playtimeMinutes ?? g.playtime),
       lastPlayedUnix: numOrNull(g.rtime_last_played ?? g.last_played
         ?? g.lastPlayed ?? g.lastPlayedUnix ?? g.rtimeLastPlayed) || null,
       achievementsUnlocked: numOrNull(ach.unlocked ?? ach.achieved ?? ach.unlocked_count
@@ -73,7 +77,7 @@ function parseSteamGamesPage(html) {
         ?? g.achievement_total_count),
     };
     const prev = byId.get(appid);
-    if (!prev || entry.playtimeMinutes > prev.playtimeMinutes) byId.set(appid, entry);
+    if (!prev || (entry.playtimeMinutes ?? -1) > (prev.playtimeMinutes ?? -1)) byId.set(appid, entry);
   }
   return [...byId.values()];
 }
@@ -113,22 +117,20 @@ function steamAccountGames(appids, metaByAppid = {}, opts = {}) {
       // fora da grade por groupDlcs (library.js) no main.
       type, isDlc: meta.isDlc === true || type === 'dlc',
       parentAppid: str(meta.parentAppid || meta.fullgameAppid),
-      parentName: str(meta.parentName),
+      ...pick(meta, 'parentName description', str),
       installed: false, installLocation: '', executable: '',
       launchUri: `steam://rungameid/${appid}`,
-      accountPlaytimeMinutes: numOrNull(meta.playtimeMinutes ?? meta.accountPlaytimeMinutes),
+      ...storePlaytimeFields(meta.playtimeMinutes ?? meta.accountPlaytimeMinutes, 'steam'),
       lastPlayedUnix: numOrNull(meta.lastPlayedUnix ?? meta.rtime_last_played) || null,
       achievementsUnlocked: numOrNull(meta.achievementsUnlocked),
       achievementsTotal: numOrNull(meta.achievementsTotal),
-      description: str(meta.description),
       sizeBytes: null,
       ...steamCoverUrls(appid, { tinyImage: meta.tinyImage, headerImage: meta.headerImage || meta.header,
         capsuleImage: meta.capsuleImage, capsuleImageV5: meta.capsuleImageV5, iconUrl: meta.iconUrl }),
     });
   }
-  return out.sort((a, b) => (Number(a.isDlc) - Number(b.isDlc))
-    || a.name.localeCompare(b.name, 'pt-BR')
-    || (Number(a.appid) - Number(b.appid)));
+  return out.sort((a, b) => (num(a.isDlc) - num(b.isDlc))
+    || byName(a, b) || (num(a.appid) - num(b.appid)));
 }
 // Planejador puro dos metadados que faltam (nome/tipo) p/ o main buscar
 // appdetails em background ATÉ COMPLETAR, sem teto que exija vários
@@ -141,11 +143,11 @@ function steamAccountGames(appids, metaByAppid = {}, opts = {}) {
 // opts: { now, batchSize=25, concurrency=6, failureTtlMs=6h,
 //         notFoundRetryMs=7d, maxBatches=Infinity }
 function planSteamMetadata(appids, metaByAppid = {}, opts = {}) {
-  const now = Number(opts.now ?? nowMs());
-  const batchSize = max(1, Number(opts.batchSize || 25));
-  const concurrency = max(1, min(12, Number(opts.concurrency || 6)));
-  const failureTtlMs = Number(opts.failureTtlMs ?? 6 * 3600 * 1000);
-  const notFoundRetryMs = Number(opts.notFoundRetryMs ?? 7 * 24 * 3600 * 1000);
+  const now = num(opts.now ?? nowMs());
+  const batchSize = max(1, num(opts.batchSize || 25));
+  const concurrency = max(1, min(12, num(opts.concurrency || 6)));
+  const failureTtlMs = num(opts.failureTtlMs ?? 6*HOUR);
+  const notFoundRetryMs = num(opts.notFoundRetryMs ?? 168*HOUR);
   const metaOf = metaGetter(metaByAppid);
   const pending = [], deferred = [];
   let total = 0, complete = 0;
@@ -157,7 +159,7 @@ function planSteamMetadata(appids, metaByAppid = {}, opts = {}) {
     if (!strTrim(meta.name) || isUselessSteamName(meta.name, appid)) reasons.push('name');
     if (!strTrim(meta.type)) reasons.push('type');
     if (!reasons.length) { complete += 1; continue; }
-    const failedAt = Number(meta.failedAt || 0);
+    const failedAt = num(meta.failedAt || 0);
     const ttl = meta.notFound ? notFoundRetryMs : failureTtlMs;
     if (failedAt && now - failedAt < ttl) {
       deferred.push({ appid, reasons, retryAt: failedAt + ttl,
@@ -169,11 +171,11 @@ function planSteamMetadata(appids, metaByAppid = {}, opts = {}) {
   }
   // Quem não tem nome primeiro (é o que o usuário vê faltando), depois
   // mais jogados, depois appid — ordem estável entre syncs.
-  pending.sort((a, b) => (Number(b.reasons.includes('name')) - Number(a.reasons.includes('name')))
+  pending.sort((a, b) => (num(b.reasons.includes('name')) - num(a.reasons.includes('name')))
     || (b.playtimeMinutes - a.playtimeMinutes)
-    || (Number(a.appid) - Number(b.appid)));
-  deferred.sort((a, b) => a.retryAt - b.retryAt || Number(a.appid) - Number(b.appid));
-  const maxBatches = opts.maxBatches === undefined ? Infinity : max(0, Number(opts.maxBatches));
+    || (num(a.appid) - num(b.appid)));
+  deferred.sort((a, b) => a.retryAt - b.retryAt || num(a.appid) - num(b.appid));
+  const maxBatches = opts.maxBatches === undefined ? Infinity : max(0, num(opts.maxBatches));
   const batches = chunk(pending, batchSize).slice(0, maxBatches)
     .map(b => b.map(p => p.appid));
   return {
@@ -194,16 +196,12 @@ function steamMetaFromAppDetails(appid, json, now = nowMs()) {
   if (!/^\d+$/.test(id)) return null;
   const details = parseSteamAppDetails(json, id);
   if (details && details.name) {
-    return { appid: id, name: details.name, type: details.type || '',
-      isDlc: bool(details.isDlc), parentAppid: details.parentAppid || '',
-      parentName: details.parentName || '',
-      header: details.headerImage || '', headerImage: details.headerImage || '',
-      capsuleImage: details.capsuleImage || '',
-      capsuleImageV5: details.capsuleImageV5 || '',
-      iconUrl: details.iconUrl || '', description: details.description || '',
+    return { appid: id, name: details.name,
+      isDlc: bool(details.isDlc), header: details.headerImage || '',
+      ...pick(details, 'type parentAppid parentName headerImage capsuleImage capsuleImageV5 iconUrl description'),
       at: now, failedAt: 0, notFound: false };
   }
-  const node = json && typeof json === 'object' ? (json[id] || json[Number(id)]) : null;
+  const node = isObj(json) ? (json[id] || json[num(id)]) : null;
   if (node && node.success === false) {
     return { appid: id, name: '', type: '', failedAt: now, notFound: true };
   }
@@ -225,7 +223,7 @@ function parseUnlockDate(text) {
       return `${d} ${i >= 0 && i % 3 === 0 ? EN_MONTHS.slice(i, i + 3) : mon} ${y}`;
     });
   const t = Date.parse(s);
-  return Number.isNaN(t) ? null : floor(t / 1000);
+  return isNan(t) ? null : floor(t / 1000);
 }
 // Página de conquistas da comunidade: linhas .achieveRow com
 // .achieveTxtHolder (h3 nome, h5 descrição), img de ícone e, quando
@@ -234,55 +232,45 @@ function parseUnlockDate(text) {
 // Tolerante a aspas simples, ordem de atributos e JSON embutido
 // (rgAchievements) de variantes da página.
 function achievementFromParts({ name, description, src, achieved, unlockTime }) {
-  const gray = /_gray(\.[a-z0-9]+)(\?.*)?$/i.test(src || '');
+  const gray = GRAY_ICON.test(src || '');
   return {
     name, description: description || '', achieved: bool(achieved),
     unlockTime: achieved ? (unlockTime || null) : null,
-    icon: src && !gray ? src : (gray ? src.replace(/_gray(\.[a-z0-9]+)(\?.*)?$/i, '$1$2') : ''),
+    icon: src && !gray ? src : (gray ? src.replace(GRAY_ICON, '$1$2') : ''),
     iconGray: gray ? src : (src && !achieved ? src : ''),
   };
 }
 function parseSteamAchievementsPage(html) {
   const text = str(html);
-  const rowRe = /<div[^>]*class\s*=\s*["'][^"']*\bachieveRow\b[^"']*["'][^>]*>/gi;
-  const starts = [];
-  let m;
-  while ((m = rowRe.exec(text))) starts.push({ index: m.index, tag: m[0] });
   const out = [];
-  for (let i = 0; i < starts.length; i++) {
-    const chunk = text.slice(starts[i].index,
-      i + 1 < starts.length ? starts[i + 1].index : undefined);
-    const name = stripHtmlTags((chunk.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i) || [])[1])
-      || stripHtmlTags((chunk.match(/achieveTxt[^>]*>[\s\S]*?<[^>]+>([\s\S]*?)<\//i) || [])[1]);
+  for (const { tag, chunk } of achieveRows(text)) {
+    const name = grabText(chunk, /<h3[^>]*>([\s\S]*?)<\/h3>/i)
+      || grabText(chunk, /achieveTxt[^>]*>[\s\S]*?<[^>]+>([\s\S]*?)<\//i);
     if (!name) continue;
-    const description = stripHtmlTags((chunk.match(/<h5[^>]*>([\s\S]*?)<\/h5>/i) || [])[1]);
+    const description = grabText(chunk, /<h5[^>]*>([\s\S]*?)<\/h5>/i);
     const img = chunk.match(/<img[^>]*\bsrc\s*=\s*["']([^"']+)["']/i);
     const src = img ? decodeHtmlEntities(img[1]) : '';
     const unlockText = (chunk.match(/achieveUnlockTime[^>]*>([\s\S]*?)<\/div>/i) || [])[1] || '';
     const unlockTime = unlockText ? parseUnlockDate(unlockText) : null;
     const achieved = bool(unlockText.trim())
-      || /\b(unlocked|achieved)\b/i.test(starts[i].tag)
+      || /\b(unlocked|achieved)\b/i.test(tag)
       || /achieveUnlockTime/i.test(chunk);
     out.push(achievementFromParts({ name, description, src, achieved, unlockTime }));
   }
   if (out.length) return out;
   // Variante com JSON embutido: var rgAchievements = [...] / g_rgAchievements.
-  const jm = text.match(/(?:rgAchievements|g_rgAchievements|achievementsData)\s*=\s*\[/);
-  if (jm) {
-    const raw = extractBalancedJson(text, jm.index + jm[0].length - 1);
-    let list = null;
-    try { list = jsonParse(raw); } catch { list = null; }
-    if (Array.isArray(list)) {
+  const list = embeddedJson(text,
+    /(?:rgAchievements|g_rgAchievements|achievementsData)\s*=\s*\[/);
+  if (isArr(list)) {
       return list.filter(a => a && (a.name || a.displayName || a.title)).map(a =>
         achievementFromParts({
-          name: String(a.displayName || a.name || a.title),
+          name: txt(a.displayName || a.name || a.title),
           description: str(a.description || a.desc),
           src: str(a.icon || a.iconUrl || a.icongray),
           achieved: bool(a.achieved ?? a.unlocked ?? a.earned
-            ?? (Number(a.unlockTime || a.unlock_time) > 0)),
+            ?? (num(a.unlockTime || a.unlock_time) > 0)),
           unlockTime: numOrNull(a.unlockTime ?? a.unlock_time ?? a.earned_time),
         }));
-    }
   }
   return out;
 }
@@ -294,15 +282,15 @@ function parseSteamAchievementsSummary(html) {
     || text.match(/(\d+)\s+de\s+(\d+)\s+conquistas/i)
     || text.match(/(?:achievements?|conquistas)\s*(?:progress|progresso)?\s*[:\-]?\s*(\d+)\s*\/\s*(\d+)/i);
   if (!m) return null;
-  const unlocked = Number(m[1]), total = Number(m[2]);
+  const unlocked = num(m[1]), total = num(m[2]);
   return total > 0 && unlocked <= total ? { unlocked, total } : null;
 }
-const STEAM_ACH_ERRORS = Object.fromEntries(
-  ('login-required=A Community pediu login de novo. Reconecte a Steam.'
-  + '|private-profile=Perfil da Steam privado: deixe-o público.'
-  + '|no-achievements=Este jogo não tem conquistas.'
-  + '|not-found=A Steam não achou estas conquistas.'
-  + '|parse-failed=Página de conquistas da Steam ilegível.')
+const STEAM_ACH_ERRORS = fromEntries(
+  ('login-required=Community pediu login.'
+  + '|private-profile=Perfil Steam privado.'
+  + '|no-achievements=Sem conquistas neste jogo.'
+  + '|not-found=Steam não achou as conquistas.'
+  + '|parse-failed=Página Steam ilegível.')
     .split('|').map(pair => pair.split('=')));
 // Resultado completo p/ a UI: lista/resumo OU erro claro com código —
 // nunca "—" mudo. Diagnóstico do bug v0.4.4: biblioteca vinha da loja
@@ -311,7 +299,7 @@ const STEAM_ACH_ERRORS = Object.fromEntries(
 function parseSteamAchievementsResult(html, opts = {}) {
   const text = str(html);
   const finalUrl = str(opts.finalUrl || opts.url);
-  const status = Number(opts.status || 0);
+  const status = num(opts.status || 0);
   const fail = code => ({ list: [], unlocked: null, total: null,
     summaryOnly: false, errorCode: code, error: STEAM_ACH_ERRORS[code] || code });
   if (status === 404) return fail('not-found');
@@ -366,10 +354,9 @@ function steamCommunityLoginUrl() {
 function achievementsCacheState(entry, now = nowMs(), opts = {}) {
   if (!entry) return { fresh: false, stale: true, ageMs: null, reason: 'sem-cache' };
   const at = entry.at ? new Date(entry.at).getTime() : (entry.atMs || 0);
-  if (!at || Number.isNaN(at)) return { fresh: false, stale: true, ageMs: null, reason: 'sem-data' };
+  if (!at || isNan(at)) return { fresh: false, stale: true, ageMs: null, reason: 'sem-data' };
   const ageMs = max(0, now - at);
-  const ttl = entry.error ? (opts.errorTtlMs || 15 * 60 * 1000)
-    : (opts.ttlMs || 6 * 3600 * 1000);
+  const ttl = entry.error ? (opts.errorTtlMs || 9e5) : (opts.ttlMs || 6*HOUR);
   return { fresh: ageMs < ttl, stale: ageMs >= ttl, ageMs,
     reason: ageMs < ttl ? 'cache-valido' : 'cache-vencido' };
 }
@@ -397,7 +384,7 @@ function epicLoginUrl() {
 // Código vem no JSON da página /id/api/redirect ou em ?code=/authorizationCode=.
 function extractEpicCode(text) {
   const s = str(text);
-  try { const j = jsonParse(s); if (j.authorizationCode) return String(j.authorizationCode); } catch {}
+  try { const j = jsonParse(s); if (j.authorizationCode) return txt(j.authorizationCode); } catch {}
   const m = s.match(/authorizationCode["'\s:=]+([A-Za-z0-9._-]+)/) || s.match(/[?&]code=([A-Za-z0-9._-]+)/);
   return m ? m[1] : '';
 }
@@ -407,15 +394,15 @@ function parseEpicToken(json, now = nowMs()) {
   const refreshExpiresAt = json.refresh_expires_at
     ? Date.parse(json.refresh_expires_at) : NaN;
   return {
-    accessToken: String(json.access_token),
+    accessToken: txt(json.access_token),
     refreshToken: str(json.refresh_token),
-    accountId: String(json.account_id),
+    accountId: txt(json.account_id),
     displayName: str(json.displayName),
-    expiresAt: Number.isNaN(expiresAt)
-      ? now + (Number(json.expires_in || 3600) * 1000) : expiresAt,
-    refreshExpiresAt: Number.isNaN(refreshExpiresAt)
-      ? (Number(json.refresh_expires_in) > 0
-        ? now + Number(json.refresh_expires_in) * 1000 : null)
+    expiresAt: isNan(expiresAt)
+      ? now + (num(json.expires_in || 3600) * 1000) : expiresAt,
+    refreshExpiresAt: isNan(refreshExpiresAt)
+      ? (num(json.refresh_expires_in) > 0
+        ? now + num(json.refresh_expires_in) * 1000 : null)
       : refreshExpiresAt,
   };
 }
@@ -423,16 +410,16 @@ function parseEpicToken(json, now = nowMs()) {
 // expiresAt ausente/inválido = tratar como vencido (refresh), nunca
 // como válido para sempre.
 function epicTokenState(token, now = nowMs(), opts = {}) {
-  const skewMs = Number(opts.skewMs ?? 60000);
+  const skewMs = num(opts.skewMs ?? 60000);
   if (!token || !token.accessToken) {
     return { valid: false, needsRefresh: false, hasRefreshToken: false,
       expiresInMs: null, reason: 'sem-token' };
   }
-  const expiresAt = Number(token.expiresAt || 0);
+  const expiresAt = num(token.expiresAt || 0);
   const expiresInMs = expiresAt ? expiresAt - now : null;
   const hasRefreshToken = bool(token.refreshToken);
   const refreshExpired = bool(token.refreshExpiresAt)
-    && Number(token.refreshExpiresAt) <= now;
+    && num(token.refreshExpiresAt) <= now;
   const valid = bool(expiresAt) && expiresInMs > skewMs;
   return { valid, needsRefresh: !valid && hasRefreshToken && !refreshExpired,
     hasRefreshToken, refreshExpired, expiresInMs,
@@ -447,7 +434,7 @@ function epicTokenState(token, now = nowMs(), opts = {}) {
 function mergeEpicToken(previous, fresh) {
   if (!fresh || !fresh.accessToken || !fresh.accountId) return null;
   if (!previous) return { ...fresh };
-  if (previous.accountId && String(previous.accountId) !== String(fresh.accountId)) {
+  if (previous.accountId && txt(previous.accountId) !== txt(fresh.accountId)) {
     return null;
   }
   return {
@@ -478,15 +465,15 @@ const EPIC_OTHER_PLATFORM = /^(mac|linux|android|ios|playstation|xbox|nintendo)/
 // estável dentro da página (repetição entre páginas é do paginador).
 // Lista crua de entitlements (array ou envelope), ou null se ilegível.
 function epicEntitlementList(json) {
-  return Array.isArray(json) ? json
-    : (json && Array.isArray(json.entitlements)) ? json.entitlements
-    : (json && Array.isArray(json.data)) ? json.data : null;
+  return isArr(json) ? json
+    : (json && isArr(json.entitlements)) ? json.entitlements
+    : (json && isArr(json.data)) ? json.data : null;
 }
 function parseEpicEntitlements(json) {
   const list = epicEntitlementList(json) || [];
   const byKey = new Map();
   for (const e of list) {
-    if (!e || typeof e !== 'object') continue;
+    if (!isObj(e)) continue;
     const namespace = strTrim(e.namespace);
     const catalogItemId = strTrim(e.catalogItemId);
     const appName = strTrim(e.appName);
@@ -526,18 +513,18 @@ function parseEpicEntitlements(json) {
 function parseEpicEntitlementsPage(json) {
   const list = epicEntitlementList(json);
   if (!list) return { entitlements: [], rawCount: 0, total: null, malformed: true };
-  const totalRaw = json && !Array.isArray(json)
+  const totalRaw = json && !isArr(json)
     ? (json.total ?? json.totalCount ?? json.count ?? json.totalEntitlements) : null;
-  const total = totalRaw == null || Number.isNaN(Number(totalRaw))
-    ? null : Number(totalRaw);
+  const total = totalRaw == null || isNan(num(totalRaw))
+    ? null : num(totalRaw);
   return { entitlements: parseEpicEntitlements(list),
     rawCount: list.length, total, malformed: false };
 }
 function epicEntitlementsUrl(accountId, { start = 0, count = 1000 } = {}) {
   return 'https://entitlement-public-service-prod08.ol.epicgames.com'
     + `/entitlement/api/account/${enc(accountId)}`
-    + `/entitlements?start=${max(0, Number(start) || 0)}`
-    + `&count=${max(1, Number(count) || 1000)}`;
+    + `/entitlements?start=${max(0, num(start) || 0)}`
+    + `&count=${max(1, num(count) || 1000)}`;
 }
 // Paginador de entitlements até o fim de verdade. O loop antigo do
 // main (`count=5000`, parar quando a página viesse menor que o pedido)
@@ -558,8 +545,8 @@ function epicEntitlementsUrl(accountId, { start = 0, count = 1000 } = {}) {
 //   }
 //   const ents = pager.entitlements();
 function createEpicEntitlementsPager(opts = {}) {
-  const pageSize = max(1, Number(opts.pageSize || opts.count || 1000));
-  const maxPages = max(1, Number(opts.maxPages || 200));
+  const pageSize = max(1, num(opts.pageSize || opts.count || 1000));
+  const maxPages = max(1, num(opts.maxPages || 200));
   const byKey = new Map();
   let start = 0, pages = 0, fetchedRaw = 0, total = null;
   let done = false, stalled = false, truncated = false, malformedPages = 0;
@@ -584,7 +571,7 @@ function createEpicEntitlementsPager(opts = {}) {
       start += page.rawCount;
       // Assinatura barata da página crua: página idêntica à anterior
       // (mesmo que toda filtrada, ex.: só consumíveis) = start ignorado.
-      const rawList = Array.isArray(json) ? json
+      const rawList = isArr(json) ? json
         : (json && (json.entitlements || json.data)) || [];
       const sigOf = e => (e && (e.catalogItemId || e.appName || e.entitlementName)) || '';
       const signature = page.rawCount
@@ -638,19 +625,18 @@ function pickImage(images, types) {
 function parseEpicCatalog(json) {
   const out = {};
   for (const [id, item] of entries(json || {})) {
-    if (!item || typeof item !== 'object') continue;
+    if (!isObj(item)) continue;
     const cats = (item.categories || []).map(c => str(c.path));
     const isDlc = cats.some(c => /^(addons|dlc)/.test(c));
     const isGame = !isDlc && (!cats.length || cats.some(c => c.startsWith('games')));
     const releases = asArray(item.releaseInfo);
-    const platforms = unique(releases.flatMap(r =>
-      (Array.isArray(r.platform) ? r.platform : [r.platform])
-        .map(p => strTrim(p)).filter(Boolean)));
+    const platformsOf = r => compactList(asArray(r.platform).length
+      ? r.platform : [r.platform]).map(p => strTrim(p));
+    const platforms = unique(releases.flatMap(r => compactList(platformsOf(r))));
     const windowsRelease = releases.find(r =>
-      (Array.isArray(r.platform) ? r.platform : [r.platform])
-        .some(p => /^windows$/i.test(str(p))));
+      platformsOf(r).some(p => /^windows$/i.test(p)));
     const rel = windowsRelease || {};
-    const mainGame = item.mainGameItem && typeof item.mainGameItem === 'object'
+    const mainGame = isObj(item.mainGameItem)
       ? item.mainGameItem : {};
     out[id] = {
       name: str(item.title), namespace: str(item.namespace),
@@ -678,10 +664,10 @@ function parseEpicCatalog(json) {
 // guardar um marcador { missing: true, at } no cache p/ não buscar o
 // mesmo id morto a cada sync — aqui ele conta como resolvido.
 function planEpicCatalog(entitlements, catalogCache = {}, opts = {}) {
-  const batchSize = max(1, Number(opts.batchSize || 50));
+  const batchSize = max(1, num(opts.batchSize || 50));
   const cache = catalogCache || {};
-  const ids = unique((entitlements || [])
-    .map(e => strTrim((e && e.catalogItemId))).filter(Boolean));
+  const ids = unique(compactList((entitlements || [])
+    .map(e => strTrim((e && e.catalogItemId)))));
   const missingIds = ids.filter(id => !cache[id]);
   const batches = chunk(missingIds, batchSize);
   return { total: ids.length, cached: ids.length - missingIds.length,
@@ -728,11 +714,11 @@ function epicAccountGames(entitlements, catalog = {}) {
       accountKey, source: 'epic', appid: appName, name, namePending,
       installed: false,
       type: isDlc ? 'dlc' : '', isDlc,
-      parentAppid: '', parentCatalogItemId: (meta && meta.parentCatalogItemId) || '',
-      parentNamespace: (meta && meta.parentNamespace) || '',
+      parentAppid: '', ...pick(meta, 'parentCatalogItemId parentNamespace'),
       namespace: e.namespace || (meta && meta.namespace) || '',
       catalogItemId: e.catalogItemId || '',
-      installLocation: '', executable: '', launchUri: '', accountPlaytimeMinutes: null,
+      installLocation: '', executable: '', launchUri: '',
+      ...storePlaytimeFields(e.playtimeMinutes ?? e.accountPlaytimeMinutes, 'epic'),
       lastPlayedUnix: null, sizeBytes: null,
       capsule: (meta && meta.header) || '',
     });
@@ -742,37 +728,70 @@ function epicAccountGames(entitlements, catalog = {}) {
       game[`${kind}Candidates`] = meta && meta[kind] ? [meta[kind]] : [];
     }
   }
-  return [...byKey.values()].sort((a, b) => (Number(a.isDlc) - Number(b.isDlc))
-    || a.name.localeCompare(b.name, 'pt-BR')
-    || a.accountKey.localeCompare(b.accountKey));
+  return [...byKey.values()].sort((a, b) => (num(a.isDlc) - num(b.isDlc))
+    || byName(a, b) || byStr(a.accountKey, b.accountKey));
 }
+// Horas Epic: entitlement/catálogo NÃO trazem tempo jogado. A fonte é o
+// library-service (mesmo Bearer do sync): GET .../playtime/account/<id>/all
+// -> [{artifactId, totalTime}] com totalTime em SEGUNDOS (artifactId =
+// appName do jogo). Falha/sem match = null honesto, nunca zero inventado.
+function epicPlaytimeUrl(accountId) {
+  return 'https://library-service.live.use1a.on.epicgames.com'
+    + `/library/api/public/playtime/account/${enc(accountId)}/all`;
+}
+// -> {artifactIdMinusculo: minutos}. Aceita array cru ou {data:[...]};
+// totalTimeMinutes (se vier) vence totalTime (segundos).
+function parseEpicPlaytime(json) {
+  const list = isArr(json) ? json
+    : (json && isArr(json.data)) ? json.data : [];
+  const out = {};
+  for (const e of list) {
+    const id = lowerTrim(e && (e.artifactId || e.appName || e.id));
+    if (!id) continue;
+    const minutes = e.totalTimeMinutes != null ? numOrNull(e.totalTimeMinutes)
+      : numOrNull(e.totalTime) != null ? Math.round(num(e.totalTime) / 60)
+      : null;
+    if (minutes != null && minutes >= 0) out[id] = minutes;
+  }
+  return out;
+}
+// Aplica as horas Epic aos jogos da conta (casa por appid/appName).
+function applyEpicPlaytime(games, json) {
+  const byArtifact = parseEpicPlaytime(json);
+  return (games || []).map(g => {
+    const minutes = byArtifact[lowerTrim(g && (g.appid || g.appName))];
+    return minutes == null ? g
+      : { ...g, ...storePlaytimeFields(minutes, 'epic') };
+  });
+}
+
 // Classificação de erro da Epic p/ o main mostrar o motivo exato em
 // pt-BR (e só pedir reconexão quando a sessão morreu de verdade).
 // Entrada: { status, json (corpo), error, phase: 'token'|'entitlements'|'catalog' }
 function classifyEpicError(input = {}) {
-  const status = Number(input.status || (input.error && input.error.status) || 0);
-  const body = input.json && typeof input.json === 'object' ? input.json : {};
+  const status = num(input.status || (input.error && input.error.status) || 0);
+  const body = isObj(input.json) ? input.json : {};
   const errorCode = str(body.errorCode || body.error);
   const base = { status: status || null, errorCode, phase: str(input.phase),
     retryable: false, needsReconnect: false };
   if (/invalid_grant|invalid_token|token.*(expired|invalid)|unauthorized/i.test(errorCode)
       || status === 401) {
     return { ...base, code: 'session-expired', needsReconnect: true,
-      message: 'Sua sessão da Epic expirou. Clique em Conectar Epic.' + KEPT_LIBRARY };
+      message: 'Sua sessão da Epic expirou. Conectar Epic.' + KEPT_LIBRARY };
   }
   if (status === 400 && base.phase === 'token') {
     return { ...base, code: 'session-expired', needsReconnect: true,
-      message: 'A Epic não renovou a sessão. Reconecte a Epic.' + KEPT_LIBRARY };
+      message: 'Epic não renovou a sessão. Reconecte.' + KEPT_LIBRARY };
   }
   if (input.malformed || /malformed|parse|json/i.test(str(input.error && input.error.message))) {
     return { ...base, code: 'bad-response', retryable: true,
-      message: 'A Epic respondeu ilegível.' + KEPT_LIBRARY + ' Sincronize de novo.' };
+      message: 'Epic ilegível.' + KEPT_LIBRARY + ' Sincronize de novo.' };
   }
   return classifyStoreHttp('Epic', base, status, status === 408 || status === 403);
 }
 // Mesmo formato p/ a Steam (sessão da loja vs rede vs HTTP).
 function classifySteamError(input = {}) {
-  const status = Number(input.status || (input.error && input.error.status) || 0);
+  const status = num(input.status || (input.error && input.error.status) || 0);
   const base = { status: status || null, retryable: false, needsReconnect: false };
   if (input.loginRequired || status === 401 || status === 403) {
     return { ...base, code: 'session-expired', needsReconnect: true,
@@ -784,18 +803,18 @@ function classifySteamError(input = {}) {
 function classifyStoreHttp(store, base, status, httpRetryable) {
   if (status === 429) {
     return { ...base, code: 'rate-limited', retryable: true,
-      message: `A ${store} pediu p/ esperar.${KEPT_LIBRARY} Tente em minutos.` };
+      message: `${store} pediu p/ esperar.${KEPT_LIBRARY} Tente em minutos.` };
   }
   if (status >= 500) {
     return { ...base, code: 'server', retryable: true,
-      message: `Falha no servidor da ${store} (HTTP ${status}).${KEPT_LIBRARY} Tente mais tarde.` };
+      message: `Servidor da ${store} falhou (HTTP ${status}).${KEPT_LIBRARY}` };
   }
   if (status > 0) {
     return { ...base, code: 'http', retryable: httpRetryable,
-      message: `A ${store} respondeu HTTP ${status}.${KEPT_LIBRARY} Tente mais tarde.` };
+      message: `${store}: HTTP ${status}.${KEPT_LIBRARY}` };
   }
   return { ...base, code: 'network', retryable: true,
-    message: `Sem conexão com a ${store} agora.${KEPT_LIBRARY} (código: rede)` };
+    message: `Sem conexão com a ${store}.${KEPT_LIBRARY}` };
 }
 
 // ---------- Sync idempotente (substituir o conjunto da conta) ----------
@@ -803,7 +822,7 @@ function classifyStoreHttp(store, base, status, httpRetryable) {
 // em disco (versões antigas sem accountKey) ou do manifesto instalado.
 function accountGameKey(game) {
   if (!game) return '';
-  if (game.accountKey) return String(game.accountKey);
+  if (game.accountKey) return txt(game.accountKey);
   const source = str(game.source);
   const appid = strTrim(game.appid);
   if (source === 'steam' || /^steam:/.test(str(game.id))) {
@@ -817,7 +836,7 @@ function accountGameKey(game) {
     const fromId = str(game.id).replace(/^epic:/, '');
     return fromId ? `epic:app:${fromId.toLowerCase()}` : '';
   }
-  return game.id ? String(game.id) : '';
+  return game.id ? txt(game.id) : '';
 }
 const ACCOUNT_ART_FIELDS = ART_FIELDS;
 // Completa `game` com o que `other` (mesmo jogo) já tinha: arte, nome
@@ -837,7 +856,8 @@ function inheritAccountFields(game, other) {
   }
   fillEmptyFields(out, other, ACCOUNT_ART_FIELDS);
   if (out.accountPlaytimeMinutes == null && other.accountPlaytimeMinutes != null) {
-    out.accountPlaytimeMinutes = other.accountPlaytimeMinutes;
+    Object.assign(out, storePlaytimeFields(other.accountPlaytimeMinutes,
+      other.storePlaytimeSource || out.source));
   }
   if (!out.lastPlayedUnix && other.lastPlayedUnix) out.lastPlayedUnix = other.lastPlayedUnix;
   if (out.achievementsUnlocked == null && other.achievementsUnlocked != null) {
@@ -852,13 +872,13 @@ function inheritAccountFields(game, other) {
 // pelas seguintes. Ordem de entrada preservada.
 // Identidades do mesmo jogo de conta (chave estável, id, catálogo, app).
 function accountAliases(g) {
-  return [accountGameKey(g), lower(g.id),
+  return compactList([accountGameKey(g), lower(g.id),
     g.catalogItemId ? `epic:catalog:${g.catalogItemId}` : '',
     g.source === 'epic' && g.appid ? `epic:app:${lower(g.appid)}` : '',
-  ].filter(Boolean);
+  ]);
 }
 function dedupeAccountGames(games) {
-  const byKey = new Map(), alias = new Map(), out = [];
+  const alias = new Map(), out = [];
   for (const g of games || []) {
     if (!g || !g.name) continue;
     const key = accountGameKey(g);
@@ -871,7 +891,6 @@ function dedupeAccountGames(games) {
       continue;
     }
     const entry = { ...g, accountKey: g.accountKey || key };
-    byKey.set(key, entry);
     aliases.forEach(a => alias.set(a, key));
     out.push(entry);
   }
@@ -893,15 +912,16 @@ function replaceAccountGames(previous, next, opts = {}) {
   const matchPrev = g => accountAliases(g)
     .map(a => prevAlias.get(a)).find(Boolean) || null;
   const fresh = dedupeAccountGames(next);
-  const games = fresh.map(g => opts.inherit === false
-    ? g : inheritAccountFields(g, matchPrev(g)));
-  const added = games.filter(g => !matchPrev(g)).map(accountGameKey);
-  const keptGames = games.filter(g => matchPrev(g));
-  const kept = keptGames.map(accountGameKey);
-  const matchedPrev = new Set(keptGames.map(g => matchPrev(g)));
+  const pairs = fresh.map(g => [g, matchPrev(g)]);
+  const games = pairs.map(([g, old]) => opts.inherit === false
+    ? g : inheritAccountFields(g, old));
+  const added = pairs.filter(([, old]) => !old).map(([g]) => accountGameKey(g));
+  const keptPairs = pairs.filter(([, old]) => old);
+  const kept = keptPairs.map(([g]) => accountGameKey(g));
+  const matchedPrev = new Set(keptPairs.map(([, old]) => old));
   const removed = prev.filter(g => !matchedPrev.has(g)).map(accountGameKey);
-  const changed = games.filter(g => {
-    const old = matchPrev(g);
+  const changed = games.filter((g, i) => {
+    const old = pairs[i][1];
     return old && (old.name !== g.name || bool(old.isDlc) !== bool(g.isDlc)
       || str(old.type) !== str(g.type));
   }).map(accountGameKey);
@@ -920,6 +940,7 @@ module.exports = {
   epicEntitlementKey, parseEpicEntitlements, parseEpicEntitlementsPage,
   epicEntitlementsUrl, createEpicEntitlementsPager, epicPaginationIncomplete,
   parseEpicCatalog, planEpicCatalog, epicCatalogBulkUrl, epicAccountGames,
-  classifyEpicError,
+  classifyEpicError, storePlaytimeFields, epicPlaytimeUrl,
+  parseEpicPlaytime, applyEpicPlaytime,
   accountGameKey, dedupeAccountGames, replaceAccountGames,
 };
