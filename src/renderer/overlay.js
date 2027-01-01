@@ -16,7 +16,7 @@ function stateOf(d) {
 }
 const BADGE = {
   live: 'Medindo FPS',
-  waiting: 'Aguardando o processo do jogo',
+  waiting: 'Aguardando o jogo',
   unavailable: 'Medição indisponível',
   idle: 'Sem sessão',
 };
@@ -54,46 +54,47 @@ function shortReason(text) {
   const first = String(text).split(/(?<=[.!?])\s+/)[0].trim();
   return first.length > 120 ? `${first.slice(0, 117).trimEnd()}…` : first;
 }
+const STARTING = /iniciando medi|jogo detectado/i;
 function paint() {
   const d = last, state = stateOf(d), reason = reasonOf(d);
   // Número cru (appid) nunca é nome de jogo.
-  $('game').textContent = d.gameName && !/^\d{3,}$/.test(String(d.gameName).trim())
+  $('d').textContent = d.gameName && !/^\d{3,}$/.test(String(d.gameName).trim())
     ? d.gameName : (d.gameName ? 'Jogo em sessão' : 'Lume Launcher');
   const fps = Number(d.fps);
   const live = state === 'live' && Number.isFinite(fps) && fps > 0;
-  $('fps').innerHTML = live ? `${Math.round(fps)} <small>FPS</small>` : '— <small>FPS</small>';
-  $('fps').classList.toggle('dim', !live);
-  const badge = $('badge');
-  badge.className = state === 'idle' ? '' : state;
-  $('badgeText').textContent = state === 'waiting' &&
-    /iniciando medi|jogo detectado/i.test(String(d.status || ''))
+  $('s').innerHTML = live ? `${Math.round(fps)} <small>FPS</small>` : '— <small>FPS</small>';
+  $('s').classList.toggle('dI', !live);
+  const badge = $('w');
+  badge.className = state === 'idle' ? '' : ({ live: 'aA', waiting: 'ar', unavailable: 'X' })[state];
+  const starting = STARTING.test(String(d.status || ''));
+  $('cM').textContent = state === 'waiting' && starting
     ? 'Iniciando a medição' : BADGE[state];
   const parts = [];
   if (sessionBase != null && state !== 'idle') {
     parts.push(`sessão ${fmtElapsed((Date.now() - sessionBase) / 1000)}`);
   }
-  if (live && Number(d.frameMs) > 0) parts.push(`${d.frameMs} ms por quadro`);
+  if (live && Number(d.frameMs) > 0) parts.push(`${d.frameMs} ms/quadro`);
   const ach = state !== 'idle' ? achievementsText(d) : '';
   if (ach) parts.push(ach);
   parts.push('F9 fecha');
-  $('meta').textContent = parts.join(' · ');
+  $('ad').textContent = parts.join(' · ');
   // Motivo exato do backend ganha do texto genérico; sem motivo, usa o
   // status do backend; sem nenhum dos dois, texto do estado.
-  const statusEl = $('status');
+  const statusEl = $('C');
   if (state === 'unavailable' && reason) {
     statusEl.textContent = shortReason(reason);
-    statusEl.className = 'reason';
-  } else if (state === 'waiting' && !/iniciando medi|jogo detectado/i.test(String(d.status || ''))) {
+    statusEl.className = 'P';
+  } else if (state === 'waiting' && !starting) {
     // Não repete o selo: explica o que falta acontecer.
     statusEl.className = '';
-    statusEl.textContent = 'O FPS aparece assim que o processo do jogo for detectado. Se ele já abriu, pode ter aberto por outra conta ou launcher.';
+    statusEl.textContent = 'O FPS surge ao detectar o processo do jogo.';
   } else {
     statusEl.className = '';
     statusEl.textContent = d.status ||
-      (state === 'waiting' ? 'Aguardando o processo do jogo aparecer…'
-        : state === 'unavailable' ? 'Medição indisponível nesta sessão. Veja o resumo no launcher.'
-        : state === 'live' ? 'Medindo com PresentMon (ETW, sem injeção no jogo).'
-        : 'Nenhum jogo em sessão. Abra um jogo pelo launcher.');
+      (state === 'waiting' ? 'Aguardando o jogo aparecer…'
+        : state === 'unavailable' ? 'Medição indisponível nesta sessão.'
+        : state === 'live' ? 'Medindo com PresentMon (sem injeção).'
+        : 'Sem jogo em sessão. Abra um pelo launcher.');
   }
 }
 // Relógio da sessão anda localmente entre um dado e outro do backend.
