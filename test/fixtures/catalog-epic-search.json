@@ -1,0 +1,13 @@
+{"data":{"Catalog":{"searchStore":{"elements":[
+ {"title":"Hades","id":"offer-hades","namespace":"min","offerType":"BASE_GAME","productSlug":"hades",
+  "categories":[{"path":"games"},{"path":"games/edition/base"}],
+  "keyImages":[
+   {"type":"DieselGameBoxTall","url":"https://cdn1.epicgames.com/hades-tall-1200x1600.jpg"},
+   {"type":"Thumbnail","url":"https://cdn1.epicgames.com/hades-thumb-400x400.jpg"},
+   {"type":"DieselStoreFrontWide","url":"https://cdn1.epicgames.com/hades-wide-1920x1080.jpg"},
+   {"type":"DieselGameBox","url":"https://cdn1.epicgames.com/hades-box-616x353.jpg"}],
+  "price":{"totalPrice":{"discountPrice":1999,"originalPrice":3999,"currencyCode":"BRL"},
+           "fmtPrice":{"discountPrice":"R$ 19,99","originalPrice":"R$ 39,99"}}},
+ {"title":"Jogo Sem Preço","id":"offer-sem-preco","namespace":"xyz","offerType":"BASE_GAME","productSlug":"sem-preco",
+  "categories":[{"path":"games"}],"keyImages":[]}
+]}}}}
