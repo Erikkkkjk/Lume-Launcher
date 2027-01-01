@@ -34,7 +34,7 @@
 //   engolido pela janela de silêncio quando o observador viu a subida
 //   da tecla (UP); dedupe entre fontes e anti-repetição continuam.
 
-const { str, strTrim, nowMs, min, round, max, isFn, bool, fin } = require('./text');
+const { str, strTrim, nowMs, min, round, max, isFn, bool, fin, num, txt, squash } = require('./text');
 const F9_VK = 0x78; // VK_F9
 const LINE_READY = 'LUME_F9_READY';
 const LINE_DOWN = 'LUME_F9_DOWN';
@@ -45,12 +45,11 @@ const LINE_ERROR = 'LUME_F9_ERROR';
 // Uma linha do stdout do observador -> evento, ou null para ruído
 // (banner do PowerShell, linha vazia, aviso qualquer). Estrito de
 // propósito: só as linhas combinadas contam.
+const LINE_TYPES = { [LINE_READY]: 'ready', [LINE_DOWN]: 'down',
+  [LINE_UP]: 'up', [LINE_ALIVE]: 'alive' };
 function parseF9WatcherLine(line) {
-  const text = String(line == null ? '' : line).trim();
-  if (text === LINE_READY) return { type: 'ready' };
-  if (text === LINE_DOWN) return { type: 'down' };
-  if (text === LINE_UP) return { type: 'up' };
-  if (text === LINE_ALIVE) return { type: 'alive' };
+  const text = txt(line == null ? '' : line).trim();
+  if (LINE_TYPES[text]) return { type: LINE_TYPES[text] };
   if (text === LINE_ERROR || text.startsWith(`${LINE_ERROR} `)) {
     return { type: 'error', message: text.slice(LINE_ERROR.length).trim() };
   }
@@ -63,7 +62,7 @@ function createF9LineBuffer() {
   let pending = '';
   return {
     push(chunk) {
-      pending += String(chunk == null ? '' : chunk);
+      pending += txt(chunk == null ? '' : chunk);
       const lines = pending.split(/\r?\n/);
       pending = lines.pop();
       const events = [];
@@ -181,38 +180,38 @@ function decideF9Toggle({ session, source, now = nowMs(), gate, eventType = 'dow
 // decisão de reinício. Determinístico (não adianta reiniciar igual):
 // PowerShell ausente, Add-Type/compilação barrada, política de execução.
 // Transitório: morreu depois de pronto, saiu cedo sem erro claro.
-const GLOBAL_ONLY = ' Só o atalho global segue.';
+const GLOBAL_ONLY = ' Só o atalho global.';
 function classifyF9WatcherFailure({
   code = null, signal = null, stderr = '', spawnError = null,
   ready = false, runtimeMs = null, attempts = 0, maxAttempts = 3,
   sessionActive = true,
 } = {}) {
   const errText = `${stderr || ''} ${spawnError ? (spawnError.message || spawnError) : ''}`;
-  const excerpt = strTrim(stderr).replace(/\s+/g, ' ').slice(0, 300);
+  const excerpt = squash(strTrim(stderr)).slice(0, 300);
   let kind;
   let watcherError;
   let deterministic = false;
   if (spawnError && (spawnError.code === 'ENOENT' || /enoent/i.test(errText))) {
     kind = 'powershell-missing';
-    watcherError = 'Observador F9 não iniciou: powershell.exe não encontrado.' + GLOBAL_ONLY;
+    watcherError = 'F9 não iniciou: powershell.exe não encontrado.' + GLOBAL_ONLY;
     deterministic = true;
   } else if (/executionpolicy|execution policy|não pode ser carregado|not digitally signed/i.test(errText)) {
     kind = 'execution-policy';
-    watcherError = 'Observador F9 barrado pela política do PowerShell.' + GLOBAL_ONLY;
+    watcherError = 'F9 barrado pelo PowerShell.' + GLOBAL_ONLY;
     deterministic = true;
   } else if (/add-type|compil|csc\.exe|type.*not found|unable to find type|lumek/i.test(errText)) {
     kind = 'addtype-failed';
-    watcherError = `Observador F9 não compilou (Add-Type)${excerpt ? `: ${excerpt}` : ''}.` + GLOBAL_ONLY;
+    watcherError = `F9 não compilou (Add-Type)${excerpt ? `: ${excerpt}` : ''}.` + GLOBAL_ONLY;
     deterministic = true;
   } else if (spawnError) {
     kind = 'spawn-failed';
-    watcherError = `Observador F9 falhou ao iniciar: ${String(spawnError.message || spawnError).slice(0, 200)}.` + GLOBAL_ONLY;
+    watcherError = `F9 falhou ao iniciar: ${txt(spawnError.message || spawnError).slice(0, 200)}.` + GLOBAL_ONLY;
   } else if (!ready && (runtimeMs == null || runtimeMs < 3000)) {
     kind = 'exited-early';
-    watcherError = `Observador F9 encerrou cedo (código ${code})${excerpt ? `: ${excerpt}` : ''}.`;
+    watcherError = `F9 encerrou cedo (código ${code})${excerpt ? `: ${excerpt}` : ''}.`;
   } else {
     kind = 'exited';
-    watcherError = `Observador F9 encerrou (código ${code}${signal ? `, sinal ${signal}` : ''})${excerpt ? `: ${excerpt}` : ''}.`;
+    watcherError = `F9 encerrou (código ${code}${signal ? `, sinal ${signal}` : ''})${excerpt ? `: ${excerpt}` : ''}.`;
   }
   const shouldRestart = bool(sessionActive && !deterministic && attempts < maxAttempts);
   return {
@@ -254,7 +253,7 @@ function createF9WatcherSupervisor({ maxAttempts = 3, silenceMs = 15000 } = {}) 
       lastLineAt = now;
       if (event.type === 'ready') { ready = true; watcherError = ''; }
       if (event.type === 'error') {
-        watcherError = `Observador F9: ${event.message || 'erro sem detalhe'}.`;
+        watcherError = `F9: ${event.message || 'erro sem detalhe'}.`;
       }
       return { watcherError, ready };
     },
@@ -281,8 +280,8 @@ function createF9WatcherSupervisor({ maxAttempts = 3, silenceMs = 15000 } = {}) 
       const reference = lastLineAt ?? startedAt;
       if (now - reference < silenceMs) return { silent: false, watcherError };
       watcherError = ready
-        ? 'Observador F9 sem sinal de vida há +15s; atalho global é a reserva.'
-        : 'Observador F9 não ficou pronto: PowerShell lento ou barrado.';
+        ? 'F9 sem sinal de vida há +15s.'
+        : 'F9 não ficou pronto (PowerShell).';
       return { silent: true, watcherError };
     },
     reset() {
@@ -296,7 +295,7 @@ function createF9WatcherSupervisor({ maxAttempts = 3, silenceMs = 15000 } = {}) 
 }
 
 const clampInt = (value, fallback, lo, hi) => {
-  const n = round(Number(value));
+  const n = round(num(value));
   if (!fin(n)) return fallback;
   return min(hi, max(lo, n));
 };
@@ -323,64 +322,35 @@ function buildF9WatcherScript({ parentPid = 0, pollMs = 30, debounceMs = 300, vk
   const heartbeat = clampInt(heartbeatMs, 5000, 1000, 60000);
   const parentCheckTicks = max(1, round(1000 / poll));
   const heartbeatTicks = max(1, round(heartbeat / poll));
-  return [
-    'try {',
-    '$w = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput())',
-    '$w.AutoFlush = $true',
-    '[Console]::SetOut($w)',
-    '} catch { }',
-    'function W([string]$l) {',
-    'try{[Console]::Out.WriteLine($l);[Console]::Out.Flush()}catch{}',
-    '}',
-    'try {',
-    "  Add-Type -TypeDefinition @'",
-    'using System.Runtime.InteropServices;',
-    'public static class LumeK {',
-    '[DllImport("user32.dll")]',
-    'public static extern short GetAsyncKeyState(int vKey);',
-    '}',
-    "'@",
-    '} catch {',
-    "  W ('LUME_F9_ERROR Add-Type falhou: ' + $_.Exception.Message)",
-    'exit 1',
-    '}',
-    `$parentPid = ${pid}`,
-    `$pollMs = ${poll}`,
-    `$debounceMs = ${debounce}`,
-    `function D { $s = [LumeK]::GetAsyncKeyState(${key}); return (([int]$s -band 32768) -ne 0) }`,
-    '$prevDown = D',
-    '$le = [DateTime]::MinValue',
-    '$t = 0',
-    '$h = 0',
-    `W '${LINE_READY}'`,
-    'while ($true) {',
-    'try {',
-    '$down = D',
-    'if ($down -and -not $prevDown) {',
-    '$n = [DateTime]::UtcNow',
-    'if (($n - $le).TotalMilliseconds -ge $debounceMs) {',
-    '  $le = $n',
-    `  W '${LINE_DOWN}'`,
-    '}',
-    '}elseif(-not $down -and $prevDown){',
-    `W '${LINE_UP}'`,
-    '  }',
-    '$prevDown = $down',
-    '} catch {',
-    "    W ('LUME_F9_ERROR ' + $_.Exception.Message)",
-    'Start-Sleep -Milliseconds 250',
-    '}',
-    '$t += 1',
-    '$h += 1',
-    `if($h -ge ${heartbeatTicks}){$h=0;W '${LINE_ALIVE}'}`,
-    `if($t -ge ${parentCheckTicks}){`,
-    '$t=0',
-    'if($parentPid -gt 0 -and -not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)){break}',
-    '}',
-    'Start-Sleep -Milliseconds $pollMs',
-    '}',
-    '',
-  ].join('\r\n');
+  // Template + CRLF: mesmo script, sem o custo do array de linhas.
+  return `try{$w=New-Object System.IO.StreamWriter([Console]::OpenStandardOutput());$w.AutoFlush = $true;[Console]::SetOut($w)}catch{}
+function W([string]$l){try{[Console]::Out.WriteLine($l);[Console]::Out.Flush()}catch{}}
+try{
+Add-Type @'
+using System.Runtime.InteropServices;
+public static class LumeK{[DllImport("user32.dll")]public static extern short GetAsyncKeyState(int vKey);}
+'@
+}catch{W ('LUME_F9_ERROR Add-Type falhou: '+$_.Exception.Message);exit 1}
+$parentPid = ${pid}
+$pollMs = ${poll}
+$debounceMs = ${debounce}
+function D{return ([int][LumeK]::GetAsyncKeyState(${key}) -band 32768) -ne 0}
+$prevDown=D;$le=[DateTime]::MinValue;$t=0;$h=0
+W '${LINE_READY}'
+while ($true) {
+try{
+$down=D
+if ($down -and -not $prevDown) {
+$n=[DateTime]::UtcNow
+if(($n-$le).TotalMilliseconds -ge $debounceMs){$le=$n;W '${LINE_DOWN}'}
+}elseif(!$down -and $prevDown){W '${LINE_UP}'}
+$prevDown=$down
+}catch{W ('LUME_F9_ERROR '+$_.Exception.Message);Start-Sleep -Milliseconds 250}
+if(++$h -ge ${heartbeatTicks}){$h=0;W '${LINE_ALIVE}'}
+if(++$t -ge ${parentCheckTicks}){$t=0;if($parentPid -gt 0 -and !(Get-Process -Id $parentPid -ea 0)){break}}
+Start-Sleep -Milliseconds $pollMs
+}
+`.replace(/\n/g, '\r\n')
 }
 
 // -EncodedCommand (Base64 de UTF-16LE, formato que o PowerShell espera)
