@@ -1,0 +1,17 @@
+{"1145360":{"success":true,"data":{
+ "type":"game","name":"Hades","steam_appid":1145360,
+ "short_description":"Desafie o deus dos mortos &amp; escape do Submundo.",
+ "detailed_description":"<p>Primeiro parágrafo.</p><p>Segundo <b>parágrafo</b> com &quot;aspas&quot;.</p>",
+ "header_image":"https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/1145360/hash/header.jpg",
+ "background_raw":"https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/1145360/hash/page_bg_raw.jpg",
+ "developers":["Supergiant Games"],"publishers":["Supergiant Games"],
+ "release_date":{"coming_soon":false,"date":"17 de set. de 2020"},
+ "genres":[{"id":"1","description":"Ação"},{"id":"23","description":"Indie"}],
+ "categories":[{"id":2,"description":"Um jogador"},{"id":22,"description":"Conquistas Steam"}],
+ "screenshots":[
+   {"id":0,"path_thumbnail":"https://shared.cloudflare.steamstatic.com/shot0_600x338.jpg","path_full":"https://shared.cloudflare.steamstatic.com/shot0_1920x1080.jpg"},
+   {"id":1,"path_thumbnail":"https://shared.cloudflare.steamstatic.com/shot1_600x338.jpg","path_full":"https://shared.cloudflare.steamstatic.com/shot1_1920x1080.jpg"}],
+ "pc_requirements":{
+  "minimum":"<strong>Mínimos:</strong><br><ul class=\"bb_ul\"><li><strong>SO:</strong> Windows 7 SP1 64-bit<br></li><li><strong>Processador:</strong> Dual Core 2.4 GHz<br></li><li><strong>Memória:</strong> 4 GB de RAM<br></li><li><strong>Placa de vídeo:</strong> 1GB VRAM / DirectX 10+ support<br></li><li><strong>Armazenamento:</strong> 15 GB de espaço disponível<br></li></ul>",
+  "recommended":"<strong>Recomendados:</strong><br><ul class=\"bb_ul\"><li><strong>SO:</strong> Windows 10 64-bit<br></li><li><strong>Processador:</strong> Intel Core i5-8400 / AMD Ryzen 5 3600<br></li><li><strong>Memória:</strong> 8 GB de RAM<br></li><li><strong>Placa de vídeo:</strong> NVIDIA GeForce GTX 1060 / AMD Radeon RX 580<br></li><li><strong>Armazenamento:</strong> 15 GB de espaço disponível<br></li></ul>"}
+}}}
