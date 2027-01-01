@@ -7,37 +7,28 @@
 // troca do resources/app.asar. Este módulo tem só a lógica pura (sem rede,
 // sem Electron) para poder ser testado com `node --test`.
 const crypto = require('crypto');
+const zlib = require('zlib');
+const { strTrim, str, lowerTrim, jsonParse } = require('./text');
 
 const UPDATE_PACKAGE_PATH = 'updates/app.asar.b64';
-const REPO_OWNER = 'Erikkkkjk';
-const REPO_NAME = 'Lume-Launcher';
-const REPO_BRANCH = 'main';
+const REPO = 'Erikkkkjk/Lume-Launcher';
 
 // Espelhos de um arquivo do repositório, em ordem de tentativa. Se um
 // domínio estiver barrado na rede/firewall do usuário, o próximo pode
 // passar. O hash SHA-256 do manifesto continua sendo a garantia final,
 // então um espelho desatualizado/adulterado nunca é aplicado.
 function mirrorUrls(repoPath) {
-  const clean = String(repoPath || '').replace(/^\/+/, '');
+  const clean = str(repoPath).replace(/^\/+/, '');
+  const mirror = (label, url, headers = {}) => ({ label, url, headers });
   return [
-    {
-      label: 'GitHub raw',
-      url: `https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${REPO_BRANCH}/${clean}`,
-      headers: {},
-    },
-    {
-      label: 'jsDelivr',
-      url: `https://cdn.jsdelivr.net/gh/${REPO_OWNER}/${REPO_NAME}@${REPO_BRANCH}/${clean}`,
-      headers: {},
-    },
-    {
-      label: 'API do GitHub',
-      url: `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/contents/${clean}?ref=${REPO_BRANCH}`,
-      headers: {
-        Accept: 'application/vnd.github.raw+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-      },
-    },
+    mirror('GitHub raw',
+      `https://raw.githubusercontent.com/${REPO}/main/${clean}`),
+    mirror('jsDelivr',
+      `https://cdn.jsdelivr.net/gh/${REPO}@main/${clean}`),
+    mirror('API do GitHub',
+      `https://api.github.com/repos/${REPO}/contents/${clean}?ref=main`,
+      { Accept: 'application/vnd.github.raw+json',
+        'X-GitHub-Api-Version': '2022-11-28' }),
   ];
 }
 
@@ -45,8 +36,11 @@ function manifestMirrorUrls() {
   return mirrorUrls('update.json');
 }
 
-// Para o pacote: tenta primeiro o asarUrl do manifesto e depois os
-// espelhos conhecidos de updates/app.asar.b64, sem repetir URL.
+// Para o pacote: os espelhos canônicos de main/updates/app.asar.b64
+// vêm PRIMEIRO, mesmo se o manifesto apontar para outro lugar (ex.:
+// asarUrl fixado num commit antigo, dessincronizado do sha256 — o
+// hash descarta o que não confere e o próximo espelho é tentado). O
+// endereço do manifesto entra por último, sem repetir URL.
 function packageMirrorUrls(asarUrl) {
   const mirrors = [];
   const seen = new Set();
@@ -55,8 +49,8 @@ function packageMirrorUrls(asarUrl) {
     seen.add(url);
     mirrors.push({ label, url, headers });
   };
-  push('endereço do manifesto', String(asarUrl || '').trim());
   for (const m of mirrorUrls(UPDATE_PACKAGE_PATH)) push(m.label, m.url, m.headers);
+  push('endereço do manifesto', strTrim(asarUrl));
   return mirrors;
 }
 
@@ -72,22 +66,16 @@ function payloadFileName(version) {
   return `app-${safe || 'nova'}.bin`;
 }
 
-// Payloads antigos quebrados (formato pré-correção) para limpeza:
-// só arquivos app-*.asar dentro de userData/updates.
-function isStalePayloadFileName(name) {
-  return /^app-.+\.asar$/i.test(String(name || ''));
-}
-
 // Remove caminhos do usuário e URLs de um código de erro antes de ele
 // aparecer na tela (print não pode vazar C:\Users\<nome>\...).
 function sanitizeErrorCode(text) {
-  return String(text || '')
+  return str(text)
     .replace(/[A-Za-z]:\\[^\s)'"]+/g, '<caminho>')
     .replace(/\/(?:home|Users|tmp|var|etc)\/[^\s)'"]+/g, '<caminho>')
     .replace(/https?:\/\/[^\s)'"]+/g, '<endereço>')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 90);
+    .slice(0, 140);
 }
 
 // Código curto e legível do erro, para aparecer nas configurações e o
@@ -151,21 +139,30 @@ function verifySha256(buffer, expectedHex) {
 // Valida e normaliza o manifesto baixado. Lança Error com mensagem curta
 // se algo estiver fora do formato — o chamador trata como erro silencioso.
 function validateManifest(raw) {
-  if (!raw || typeof raw !== 'object') throw new Error('manifesto inválido');
-  const version = String(raw.version || '').trim();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('manifesto inválido');
+  }
+  const version = strTrim(raw.version).replace(/^v/, '');
   if (!parseVersion(version)) throw new Error('manifesto sem versão válida');
-  const asarUrl = String(raw.asarUrl || '').trim();
+  const asarUrl = strTrim(raw.asarUrl);
   let url;
   try { url = new URL(asarUrl); } catch { throw new Error('manifesto sem asarUrl válida'); }
-  if (url.protocol !== 'https:') throw new Error('asarUrl precisa ser https');
-  const sha256 = String(raw.sha256 || '').trim().toLowerCase();
+  if (url.protocol !== 'https:' || url.username || url.password) {
+    throw new Error('asarUrl precisa ser https');
+  }
+  const sha256 = lowerTrim(raw.sha256);
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('manifesto sem sha256 válido');
-  const minVersion = raw.minVersion == null ? null : String(raw.minVersion).trim();
+  const minVersion = raw.minVersion == null ? null
+    : String(raw.minVersion).trim().replace(/^v/, '');
   if (minVersion !== null && !parseVersion(minVersion)) {
-    throw new Error('manifesto com minVersion inválida');
+    throw new Error('manifesto: minVersion inválida');
   }
   // encoding: 'gzip' = pacote é gzip do asar em base64 (v0.3.3+);
-  // ausente/'raw' = base64 do asar cru (formato antigo).
+  // ausente/'raw' = base64 do asar cru (formato antigo). Qualquer
+  // outro valor é manifesto quebrado — nunca chutar o formato.
+  if (raw.encoding != null && raw.encoding !== 'gzip' && raw.encoding !== 'raw') {
+    throw new Error('manifesto com encoding desconhecido');
+  }
   const encoding = raw.encoding === 'gzip' ? 'gzip' : 'raw';
   return {
     version,
@@ -190,6 +187,71 @@ function evaluateManifest(currentVersion, manifest) {
   return 'update';
 }
 
+// Tenta cada espelho em ordem; `accept(texto)` valida/converte e pode
+// lançar para passar ao próximo (manifesto inválido, hash divergente).
+// Se todos falharem, o erro final traz um código curto por espelho
+// (rótulo + código, sem caminho/URL) para o print do usuário.
+function mirrorFailureError(failures, what) {
+  const summary = failures.map(f => `${f.label}: ${f.code}`).join(' · ');
+  const err = updateError(summary, `${what}: ${summary}`);
+  err.failures = failures;
+  return err;
+}
+async function tryMirrors(mirrors, fetchText, accept) {
+  const failures = [];
+  for (const mirror of mirrors) {
+    try {
+      return accept(await fetchText(mirror.url, mirror.headers), mirror);
+    } catch (err) {
+      failures.push({ label: mirror.label, code: describeUpdateError(err) });
+    }
+  }
+  throw mirrorFailureError(failures, 'todos os espelhos falharam');
+}
+
+// Manifesto de TODOS os espelhos (em paralelo, arquivo pequeno): um
+// espelho em cache pode servir manifesto velho ou quebrado enquanto
+// outro já tem o novo — vale o válido de MAIOR versão (empate: o
+// primeiro na ordem). Nenhum válido: erro com código por espelho.
+async function collectManifests(mirrors, fetchText) {
+  const settled = await Promise.all(mirrors.map(async mirror => {
+    try {
+      return { mirror, manifest: validateManifest(jsonParse(
+        await fetchText(mirror.url, mirror.headers))) };
+    } catch (err) {
+      return { mirror, failure: { label: mirror.label,
+        code: describeUpdateError(err) } };
+    }
+  }));
+  const failures = settled.filter(s => s.failure).map(s => s.failure);
+  let best = null;
+  for (const s of settled) {
+    if (s.manifest && (!best
+        || compareVersions(s.manifest.version, best.version) > 0)) {
+      best = s.manifest;
+    }
+  }
+  if (!best) throw mirrorFailureError(failures, 'nenhum manifesto válido');
+  return { manifest: best, failures };
+}
+
+// Pacote baixado (base64, talvez gzip) -> asar conferido. Hash
+// divergente ou conteúdo ilegível lança com código curto: o chamador
+// descarta este espelho e tenta o próximo, nunca aplica.
+function decodePackage(text, manifest) {
+  let buf = Buffer.from(str(text).replace(/\s+/g, ''), 'base64');
+  if (manifest.encoding === 'gzip') {
+    try { buf = zlib.gunzipSync(buf); }
+    catch { throw updateError('pacote inválido', 'pacote gzip ilegível'); }
+  }
+  if (!buf.length) throw updateError('pacote inválido', 'pacote vazio');
+  if (!verifySha256(buf, manifest.sha256)) {
+    throw updateError('hash não confere',
+      'pacote não confere com o SHA-256');
+  }
+  return buf;
+}
+
 // ---------- Aplicação da atualização (troca + relançamento) ----------
 //
 // Até a v0.4.2 a troca era um script PowerShell desacoplado sem log e sem
@@ -212,7 +274,7 @@ function evaluateManifest(currentVersion, manifest) {
 //   de dados; na próxima abertura o app lê o resultado e mostra o que
 //   aconteceu nas configurações, em pt-BR.
 //
-// Todos os caminhos chegam por variáveis de ambiente (LUME_UPDATE_*),
+// Todos os caminhos chegam por variáveis de ambiente (LU_*),
 // sempre entre aspas no script, então espaços e caracteres especiais nos
 // caminhos não quebram nada e nenhum caminho do usuário fica gravado no
 // arquivo do script. Esta função é pura (só gera o texto) para ser
@@ -221,56 +283,54 @@ function buildApplyBatchScript() {
   return [
     '@echo off',
     'setlocal EnableExtensions',
-    'set "LOG=%LUME_UPDATE_LOG%"',
-    '>>"%LOG%" echo [%DATE% %TIME%] aplicador iniciado: de %LUME_UPDATE_FROM% para %LUME_UPDATE_TO% (pid antigo %LUME_UPDATE_PID%)',
-    'echo iniciado>"%LUME_UPDATE_MARKER%"',
-    'set /a WAITED=0',
-    ':waitloop',
-    'tasklist /FI "PID eq %LUME_UPDATE_PID%" /NH 2>nul | findstr /R /C:" %LUME_UPDATE_PID% " >nul',
-    'if errorlevel 1 goto exited',
-    'if %WAITED% GEQ 90 goto waittimeout',
+    'set "LOG=%LU_LOG%"',
+    '>>"%LOG%" echo inicio %LU_FROM%->%LU_TO%',
+    'echo iniciado>"%LU_MARKER%"',
+    'set /a W=0',
+    ':w',
+    'tasklist /FI "PID eq %LU_PID%" /NH 2>nul | findstr /R /C:" %LU_PID% " >nul',
+    'if errorlevel 1 goto ex',
+    'if %W% GEQ 90 goto wt',
     'ping -n 2 127.0.0.1 >nul',
-    'set /a WAITED+=1',
-    'goto waitloop',
-    ':waittimeout',
-    '>>"%LOG%" echo processo antigo nao encerrou em 90s; seguindo mesmo assim (a copia tem retentativas)',
-    'goto copyphase',
-    ':exited',
-    '>>"%LOG%" echo processo antigo encerrado apos %WAITED%s',
-    ':copyphase',
-    'set "BACKUP=%LUME_UPDATE_TARGET%.bak"',
-    'set /a TRY=0',
+    'set /a W+=1',
+    'goto w',
+    ':wt',
+    '>>"%LOG%" echo timeout 90s; seguindo',
+    'goto cp',
+    ':ex',
+    '>>"%LOG%" echo encerrado %W%s',
+    ':cp',
+    'set "B=%LU_TARGET%.bak"',
+    'set /a T=0',
     'set "OK="',
-    ':copyloop',
-    'copy /Y "%LUME_UPDATE_TARGET%" "%BACKUP%" >nul 2>>"%LOG%"',
-    'if errorlevel 1 goto copyfail',
-    'copy /Y "%LUME_UPDATE_SOURCE%" "%LUME_UPDATE_TARGET%" >nul 2>>"%LOG%"',
-    'if errorlevel 1 goto copyfail',
-    'for %%A in ("%LUME_UPDATE_SOURCE%") do set "SRC_SIZE=%%~zA"',
-    'for %%A in ("%LUME_UPDATE_TARGET%") do set "DST_SIZE=%%~zA"',
-    'if not "%SRC_SIZE%"=="%DST_SIZE%" goto copyfail',
+    ':cl',
+    'copy /Y "%LU_TARGET%" "%B%" >nul 2>>"%LOG%"',
+    'if errorlevel 1 goto cf',
+    'copy /Y "%LU_SOURCE%" "%LU_TARGET%" >nul 2>>"%LOG%"',
+    'if errorlevel 1 goto cf',
+    'for %%A in ("%LU_SOURCE%") do set "SS=%%~zA"',
+    'for %%A in ("%LU_TARGET%") do set "DS=%%~zA"',
+    'if not "%SS%"=="%DS%" goto cf',
     'set "OK=1"',
-    'goto donecopy',
-    ':copyfail',
-    'set /a TRY+=1',
-    'if %TRY% GEQ 30 goto donecopy',
+    'goto dc',
+    ':cf',
+    'set /a T+=1',
+    'if %T% GEQ 30 goto dc',
     'ping -n 2 127.0.0.1 >nul',
-    'goto copyloop',
-    ':donecopy',
-    'if defined OK goto success',
-    '>>"%LOG%" echo FALHA na troca apos %TRY% tentativas; restaurando o backup',
-    'if exist "%BACKUP%" copy /Y "%BACKUP%" "%LUME_UPDATE_TARGET%" >nul 2>>"%LOG%"',
-    '>"%LUME_UPDATE_RESULT%" echo {"status":"failed","from":"%LUME_UPDATE_FROM%","to":"%LUME_UPDATE_TO%","error":"copy-failed"}',
+    'goto cl',
+    ':dc',
+    'if defined OK goto ok',
+    '>>"%LOG%" echo FALHA %T%x; restaurando o backup',
+    'if exist "%B%" copy /Y "%B%" "%LU_TARGET%" >nul 2>>"%LOG%"',
+    '>"%LU_RESULT%" echo {"status":"failed","from":"%LU_FROM%","to":"%LU_TO%","error":"copy-failed"}',
     'goto relaunch',
-    ':success',
-    '>>"%LOG%" echo troca concluida na tentativa %TRY% (tamanho %DST_SIZE% bytes)',
-    '>"%LUME_UPDATE_RESULT%" echo {"status":"success","from":"%LUME_UPDATE_FROM%","to":"%LUME_UPDATE_TO%"}',
+    ':ok',
+    '>>"%LOG%" echo ok %T%x %DS%B',
+    '>"%LU_RESULT%" echo {"status":"success","from":"%LU_FROM%","to":"%LU_TO%"}',
     ':relaunch',
-    '>>"%LOG%" echo relancando o launcher',
-    'start "" "%LUME_UPDATE_EXE%"',
-    'if errorlevel 1 >>"%LOG%" echo AVISO: start retornou erro ao relancar',
-    'endlocal',
-    'exit /b 0',
+    '>>"%LOG%" echo relancando',
+    'start "" "%LU_EXE%"',
+    'if errorlevel 1 >>"%LOG%" echo erro ao relancar',
     '',
   ].join('\r\n');
 }
@@ -279,7 +339,7 @@ function buildApplyBatchScript() {
 // qualquer coisa fora do formato (arquivo ausente, cortado, editado).
 function parseUpdateResult(text) {
   let raw = null;
-  try { raw = JSON.parse(String(text || '').trim()); } catch { return null; }
+  try { raw = jsonParse(strTrim(text)); } catch { return null; }
   if (!raw || typeof raw !== 'object') return null;
   if (raw.status !== 'success' && raw.status !== 'failed') return null;
   const from = parseVersion(raw.from) ? String(raw.from) : null;
@@ -294,23 +354,21 @@ function parseUpdateResult(text) {
 // pendência e a versão não mudou, o aplicador não concluiu — e o usuário
 // fica sabendo, em vez de silêncio.
 function startupUpdateMessage(result, pending, currentVersion) {
+  const applied = `Atualização aplicada com sucesso: versão ${currentVersion}.`;
   if (result && result.status === 'success') {
     return compareVersions(currentVersion, result.to) >= 0
-      ? `Última atualização aplicada com sucesso: você está na versão ${currentVersion}.`
-      : `A atualização para a versão ${result.to} foi aplicada, mas o launcher abriu na ${currentVersion}. Verifique atualizações de novo.`;
+      ? applied
+      : `Atualização p/ ${result.to} aplicada, mas abriu na ${currentVersion}. Verifique.`;
   }
   if (result && result.status === 'failed') {
-    return `A última atualização (para a versão ${result.to}) não foi aplicada e o launcher reabriu na versão ${currentVersion}. `
-      + 'O motivo ficou registrado no log de atualização da pasta de dados; tente verificar atualizações de novo.';
+    return `A atualização p/ ${result.to} não foi aplicada (versão ${currentVersion}). `
+      + 'Motivo no log; verifique de novo.';
   }
-  if (pending && parseVersion(pending.to)
-      && compareVersions(currentVersion, pending.to) < 0) {
-    return `A última atualização (para a versão ${pending.to}) não foi concluída e o launcher continua na versão ${currentVersion}. `
-      + 'Tente verificar atualizações de novo; se repetir, instale pelo instalador mais recente.';
-  }
-  if (pending && parseVersion(pending.to)
-      && compareVersions(currentVersion, pending.to) >= 0) {
-    return `Última atualização aplicada com sucesso: você está na versão ${currentVersion}.`;
+  if (pending && parseVersion(pending.to)) {
+    return compareVersions(currentVersion, pending.to) < 0
+      ? `A atualização p/ ${pending.to} não foi concluída (versão ${currentVersion}). `
+        + 'Verifique de novo; se repetir, use o instalador recente.'
+      : applied;
   }
   return null;
 }
@@ -321,7 +379,6 @@ module.exports = {
   manifestMirrorUrls,
   packageMirrorUrls,
   payloadFileName,
-  isStalePayloadFileName,
   sanitizeErrorCode,
   describeUpdateError,
   updateError,
@@ -331,6 +388,9 @@ module.exports = {
   verifySha256,
   validateManifest,
   evaluateManifest,
+  tryMirrors,
+  collectManifests,
+  decodePackage,
   buildApplyBatchScript,
   parseUpdateResult,
   startupUpdateMessage,
