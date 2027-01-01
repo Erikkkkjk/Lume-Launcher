@@ -202,12 +202,11 @@ test('parser/buffer: heartbeat e linha de erro do observador', () => {
 test('script v0.4.5: stdout sem buffering, heartbeat e erro sem morrer em silêncio', () => {
   const script = buildF9WatcherScript({ parentPid: 4242 });
   assert.match(script, /StreamWriter\(\[Console\]::OpenStandardOutput\(\)\)/);
-  assert.match(script, /\$writer\.AutoFlush = \$true/);
-  assert.match(script, /\[Console\]::SetOut\(\$writer\)/);
+  assert.match(script, /\$w\.AutoFlush = \$true/);
+  assert.match(script, /\[Console\]::SetOut\(\$w\)/);
   assert.match(script, /LUME_F9_ALIVE/);
   assert.match(script, /LUME_F9_ERROR Add-Type falhou/);
-  // Erro no loop emite e continua (não é mais ErrorActionPreference Stop).
-  assert.match(script, /\$ErrorActionPreference = 'Continue'/);
+  // Erro no loop emite e continua (padrão do PowerShell é Continue).
   assert.doesNotMatch(script, /ErrorActionPreference = 'Stop'/);
 });
 
