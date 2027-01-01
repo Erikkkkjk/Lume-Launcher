@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { parseKeyValues } = require('./keyvalues');
+const { str, strTrim, lower, asArray, nowMs, direntName, numericAppid, blankArt, winJoin, winDir, jsonParse, max, fillEmptyFields, bool, unique, keys, values, entries } = require('./text');
 
 // ---------- Arte da Steam: cadeia ordenada de candidatas ----------
 // Jogo recente (ex.: Zenless Zone Zero, appid 4162040) não tem arte no
@@ -14,22 +15,13 @@ const { parseKeyValues } = require('./keyvalues');
 // imagem quebrada. Se nem o appid tiver arte, o main busca pelo nome no
 // storesearch (pickSteamSearchMatch em scan.js) e guarda appid +
 // tinyImage no artCache (artCacheEntry/steamArtFromCache abaixo).
-const STEAM_COVER_FILES = ['library_600x900_2x.jpg', 'library_600x900.jpg',
-  'capsule_616x353.jpg', 'capsule_231x87.jpg', 'header.jpg',
-  'library_hero.jpg', 'logo.png', 'icon.jpg'];
-const STEAM_HERO_FILES = ['library_hero.jpg', 'capsule_616x353.jpg',
-  'header.jpg', 'capsule_231x87.jpg', 'library_600x900_2x.jpg',
-  'library_600x900.jpg', 'logo.png', 'icon.jpg'];
-const STEAM_WIDE_FILES = ['capsule_616x353.jpg', 'header.jpg',
-  'capsule_231x87.jpg', 'library_hero.jpg', 'logo.png', 'icon.jpg'];
-// Ícone quadrado é arte DIFERENTE da capa 2:3: cadeia própria, com o
-// icon.jpg na frente e as cápsulas como reserva (nunca o contrário na
-// grade, senão o tile quadrado mostra capa cortada e vice-versa).
-const STEAM_ICON_FILES = ['icon.jpg', 'capsule_231x87.jpg',
-  'capsule_616x353.jpg', 'header.jpg', 'library_600x900.jpg', 'logo.png'];
+const STEAM_COVER_FILES = 'library_600x900_2x.jpg|library_600x900.jpg|capsule_616x353.jpg|capsule_231x87.jpg|header.jpg|library_hero.jpg|logo.png|icon.jpg'.split('|');
+const STEAM_HERO_FILES = 'library_hero.jpg|capsule_616x353.jpg|header.jpg|capsule_231x87.jpg|library_600x900_2x.jpg|library_600x900.jpg|logo.png|icon.jpg'.split('|');
+const STEAM_WIDE_FILES = 'capsule_616x353.jpg|header.jpg|capsule_231x87.jpg|library_hero.jpg|logo.png|icon.jpg'.split('|');
+const STEAM_ICON_FILES = 'icon.jpg|capsule_231x87.jpg|capsule_616x353.jpg|header.jpg|library_600x900.jpg|logo.png'.split('|');
 // URL irmã: troca o arquivo final mantendo a pasta (com hash, se houver).
 function steamAssetSiblingUrl(url, filename) {
-  const m = String(url || '').match(/^(https:\/\/[^?#]+\/)[^/?#]+(?:[?#].*)?$/i);
+  const m = str(url).match(/^(https:\/\/[^?#]+\/)[^/?#]+(?:[?#].*)?$/i);
   return m ? m[1] + filename : '';
 }
 function knownArtUrls(opts = {}) {
@@ -57,9 +49,9 @@ function steamAssetUrls(appid, filename, opts = {}) {
   return urls;
 }
 function steamArtCandidates(appid, opts = {}) {
-  const id = String(appid || '').trim();
+  const id = strTrim(appid);
   if (!/^\d+$/.test(id)) return { cover: [], hero: [], header: [], logo: [], icon: [] };
-  const chain = files => [...new Set(files.flatMap(f => steamAssetUrls(id, f, opts)))];
+  const chain = files => unique(files.flatMap(f => steamAssetUrls(id, f, opts)));
   return { cover: chain(STEAM_COVER_FILES), hero: chain(STEAM_HERO_FILES),
     header: chain(STEAM_WIDE_FILES), logo: steamAssetUrls(id, 'logo.png', opts),
     icon: chain(STEAM_ICON_FILES) };
@@ -68,40 +60,37 @@ function steamArtCandidates(appid, opts = {}) {
 // legadas de sempre (compatibilidade); as listas *Candidates são a
 // cadeia completa que main/renderer devem percorrer no fallback.
 function steamCoverUrls(appid, opts = {}) {
-  const id = String(appid || '').trim();
+  const id = strTrim(appid);
   const base = `https://cdn.cloudflare.steamstatic.com/steam/apps/${id}`;
   const c = steamArtCandidates(id, opts);
   const hasKnown = knownArtUrls(opts).length > 0;
-  return {
-    // Com URL conhecida da loja (hash), o campo único é a primeira
-    // candidata real — quem só lê o campo único também acerta jogo
-    // pós-migração da CDN. Sem ela, mantém o legado de sempre.
-    cover: hasKnown ? c.cover[0] : `${base}/library_600x900.jpg`,
-    header: hasKnown ? c.header[0] : `${base}/header.jpg`,
-    hero: hasKnown ? c.hero[0] : `${base}/library_hero.jpg`,
-    capsule: hasKnown
-      ? (c.header.find(u => u.includes('capsule_616x353')) || `${base}/capsule_616x353.jpg`)
-      : `${base}/capsule_616x353.jpg`,
-    logo: hasKnown ? c.logo[0] : `${base}/logo.png`,
-    icon: hasKnown ? c.icon[0] : `${base}/icon.jpg`,
-    coverCandidates: c.cover, heroCandidates: c.hero,
-    headerCandidates: c.header, logoCandidates: c.logo,
-    iconCandidates: c.icon,
-  };
+  // Com URL conhecida da loja (hash), o campo único é a primeira
+  // candidata real — quem só lê o campo único também acerta jogo
+  // pós-migração da CDN. Sem ela, mantém o legado de sempre.
+  const legacy = { cover: 'library_600x900.jpg', header: 'header.jpg',
+    hero: 'library_hero.jpg', logo: 'logo.png', icon: 'icon.jpg' };
+  const out = { capsule: hasKnown
+    ? (c.header.find(u => u.includes('capsule_616x353')) || `${base}/capsule_616x353.jpg`)
+    : `${base}/capsule_616x353.jpg` };
+  for (const kind of keys(legacy)) {
+    out[kind] = hasKnown ? c[kind][0] : `${base}/${legacy[kind]}`;
+    out[`${kind}Candidates`] = c[kind];
+  }
+  return out;
 }
 // Entrada do artCache (store.artCache[normalizeName(nome)]) a partir do
 // match do storesearch/appdetails: guarda o appid achado E todas as URLs
 // exatas com hash (tiny/header/capsule/icon), senão o próximo rescan
 // perde justamente a URL que funcionava.
+// URLs conhecidas de uma entrada do cache (aceita nomes legados).
+function knownFromEntry(entry) {
+  const { tinyImage, headerImage, capsuleImage, capsuleImageV5, iconUrl } = entry;
+  return { tinyImage, headerImage, capsuleImage, capsuleImageV5, iconUrl };
+}
 function hasHashedArtUrl(entry) {
   if (!entry) return false;
-  return knownArtUrls({
-    tinyImage: entry.tinyImage || entry.tiny_image,
-    headerImage: entry.headerImage || entry.header_image,
-    capsuleImage: entry.capsuleImage || entry.capsule_image,
-    capsuleImageV5: entry.capsuleImageV5 || entry.capsule_imagev5,
-    iconUrl: entry.iconUrl || entry.icon,
-  }).some(u => /\/steam\/apps\/\d+\/[0-9a-f]{16,}\//i.test(u));
+  return knownArtUrls(knownFromEntry(entry))
+    .some(u => /\/steam\/apps\/\d+\/[0-9a-f]{16,}\//i.test(u));
 }
 // Arte COMPROVADA x chute: a cadeia Steam sem hash é só URL chutada da
 // CDN (pode ser 404 em tudo — ZZZ/MoonSweepers na v0.4.6). Comprovada é
@@ -111,7 +100,7 @@ function hasHashedArtUrl(entry) {
 function artEntrySources(entry) {
   const list = entry && Array.isArray(entry.sources) ? entry.sources
     : (entry && entry.source ? [entry.source] : []);
-  return list.map(s => String(s || '').toLowerCase()).filter(Boolean);
+  return list.map(s => lower(s)).filter(Boolean);
 }
 function hasNonSteamArtSource(entry) {
   return artEntrySources(entry).some(s => s !== 'steam');
@@ -120,34 +109,32 @@ const STEAM_HASH_URL = /\/steam\/apps\/\d+\/[0-9a-f]{16,}\//i;
 function hasProvenArt(entry) {
   if (!entry || typeof entry !== 'object') return false;
   if (hasHashedArtUrl(entry)) return true;
-  const cover = entry.art && Array.isArray(entry.art.cover) ? entry.art.cover : [];
+  const cover = asArray(entry.art && entry.art.cover);
   // Capa guardada com hash (mesmo sem os campos tiny/header) comprova;
   // capa de host que não é a CDN Steam também (veio de outra fonte,
   // mesmo se uma entrada antiga perdeu a lista de fontes).
-  if (cover.some(u => STEAM_HASH_URL.test(String(u || ''))
-    || (/^https:\/\//i.test(String(u || ''))
+  if (cover.some(u => STEAM_HASH_URL.test(str(u))
+    || (/^https:\/\//i.test(str(u))
       && !/steamstatic\.com/i.test(String(u))))) return true;
   return cover.length > 0 && hasNonSteamArtSource(entry);
 }
 // Mescla duas entradas do mesmo jogo sem perder URL boa: campo vazio do
 // novo não apaga o antigo; URL com hash vence chute sem hash.
-function mergeArtCacheEntry(prev, next, now = Date.now()) {
+function mergeArtCacheEntry(prev, next, now = nowMs()) {
   if (!prev) return next || null;
   if (!next) return prev;
   const out = { ...prev, ...next, at: now };
-  for (const f of ['name', 'tinyImage', 'headerImage', 'capsuleImage',
-    'capsuleImageV5', 'iconUrl', 'source', 'sources', 'art']) {
-    if (!out[f] && prev[f]) out[f] = prev[f];
-  }
+  fillEmptyFields(out, prev, ['name', 'tinyImage', 'headerImage',
+    'capsuleImage', 'capsuleImageV5', 'iconUrl', 'source', 'sources', 'art']);
   // Retry que só achou chute Steam não rebaixa arte comprovada anterior.
   if (hasProvenArt(prev) && hasArtUrls(prev, 'cover') && !hasProvenArt(next)) {
     out.art = prev.art; out.sources = prev.sources; out.source = prev.source;
   }
-  out.v = Math.max(prev.v || 2, next.v || 2);
+  out.v = max(prev.v || 2, next.v || 2);
   // complete = capa+ícone+hero COMPROVADOS (v3) ou URL com hash (v2);
   // chute Steam sozinho nunca é complete, mesmo com os 3 tipos na lista.
   out.complete = hasArtUrls(out)
-    ? Boolean(hasProvenArt(out) && hasArtUrls(out, 'cover')
+    ? bool(hasProvenArt(out) && hasArtUrls(out, 'cover')
       && hasArtUrls(out, 'icon') && hasArtUrls(out, 'hero'))
     : hasHashedArtUrl(out);
   delete out.missAt; delete out.missExpiresAt; delete out.staleAt; delete out.retryArt;
@@ -174,59 +161,44 @@ function hasArtUrls(entry, kind) {
   const art = entry && entry.art;
   if (!art || typeof art !== 'object') return false;
   if (kind) return Array.isArray(art[kind]) && art[kind].length > 0;
-  return ['cover', 'icon', 'hero', 'logo', 'header']
+  return 'cover icon hero logo header'.split(' ')
     .some(k => Array.isArray(art[k]) && art[k].length > 0);
 }
-function artCacheState(entry, now = Date.now(), opts = {}) {
+function artCacheState(entry, now = nowMs(), opts = {}) {
   const ttl = opts.ttlMs || ART_CACHE_TTL_MS;
-  if (!entry || typeof entry !== 'object') {
-    return { status: 'none', shouldRetry: true, reason: 'sem-cache' };
-  }
+  const state = (status, shouldRetry, reason) => ({ status, shouldRetry, reason });
+  if (!entry || typeof entry !== 'object') return state('none', true, 'sem-cache');
+  const stale = () => entry.retryArt || entry.staleAt
+    ? state('stale', true, 'marcado-para-retry')
+    : entry.at && now - entry.at > ttl
+      ? state('stale', true, 'cache-vencido') : null;
   if (hasArtUrls(entry)) {
-    if (entry.retryArt || entry.staleAt) {
-      return { status: 'stale', shouldRetry: true, reason: 'marcado-para-retry' };
-    }
-    if (entry.at && now - entry.at > ttl) {
-      return { status: 'stale', shouldRetry: true, reason: 'cache-vencido' };
-    }
-    if (!hasArtUrls(entry, 'cover')) {
-      return { status: 'incomplete', shouldRetry: true, reason: 'sem-capa' };
-    }
+    const st = stale();
+    if (st) return st;
+    if (!hasArtUrls(entry, 'cover')) return state('incomplete', true, 'sem-capa');
     if (!hasProvenArt(entry)) {
       // Só chute Steam sem hash: a cadeia pode ser 404 inteira e o
       // renderer cai no placeholder — retenta, mantendo a reserva.
-      return { status: 'incomplete', shouldRetry: true,
-        reason: 'so-chute-steam-sem-hash' };
+      return state('incomplete', true, 'so-chute-steam-sem-hash');
     }
-    return { status: 'hit', shouldRetry: false, reason: 'arte-multi-fonte' };
+    return state('hit', false, 'arte-multi-fonte');
   }
-  if (entry.missAt && !/^\d+$/.test(String(entry.appid || ''))) {
-    if (entry.missExpiresAt && now < entry.missExpiresAt && !opts.force) {
-      return { status: 'miss', shouldRetry: false, reason: 'falha-recente' };
-    }
-    return { status: 'miss', shouldRetry: true, reason: 'falha-anterior-invalidada' };
+  if (entry.missAt && !numericAppid(entry.appid)) {
+    return entry.missExpiresAt && now < entry.missExpiresAt && !opts.force
+      ? state('miss', false, 'falha-recente')
+      : state('miss', true, 'falha-anterior-invalidada');
   }
-  if (!/^\d+$/.test(String(entry.appid || ''))) {
-    return { status: 'none', shouldRetry: true, reason: 'cache-sem-appid' };
-  }
-  if (!hasHashedArtUrl(entry)) {
-    return { status: 'incomplete', shouldRetry: true, reason: 'sem-url-com-hash' };
-  }
-  if (entry.retryArt || entry.staleAt) {
-    return { status: 'stale', shouldRetry: true, reason: 'marcado-para-retry' };
-  }
-  if (entry.at && now - entry.at > ttl) {
-    return { status: 'stale', shouldRetry: true, reason: 'cache-vencido' };
-  }
-  return { status: 'hit', shouldRetry: false, reason: 'arte-com-hash' };
+  // Entrada sem art (formato v2, pré-multi-fonte) não é mais lida:
+  // retenta a busca e grava v3 (instalação atual já está em 0.5.x).
+  return state('none', true, 'cache-sem-arte');
 }
 // Invalida falhas do cache inteiro no início de uma atualização de
 // biblioteca: miss some; acerto incompleto fica como reserva (appid p/
 // conquistas) mas marcado retryArt p/ a busca rodar de novo. Devolve
 // {cache, invalidated:[chaves]} sem mutar o objeto recebido.
-function invalidateFailedArtCache(cache, now = Date.now()) {
+function invalidateFailedArtCache(cache, now = nowMs()) {
   const out = {}, invalidated = [];
-  for (const [key, entry] of Object.entries(cache || {})) {
+  for (const [key, entry] of entries(cache || {})) {
     const st = artCacheState(entry, now);
     // Falha v3 ainda dentro da expiração curta fica (não martela fonte);
     // o resto do miss/none some p/ retentar nesta atualização.
@@ -244,7 +216,7 @@ function invalidateFailedArtCache(cache, now = Date.now()) {
 // atualização, mas não vira martelada infinita na loja com o app aberto.
 function createArtRetryTracker(limitPerSession = 3) {
   const counts = new Map();
-  const limit = Math.max(1, Number(limitPerSession) || 3);
+  const limit = max(1, Number(limitPerSession) || 3);
   return {
     limit,
     attempts: key => counts.get(String(key)) || 0,
@@ -257,39 +229,34 @@ function createArtRetryTracker(limitPerSession = 3) {
     reset: () => counts.clear(),
   };
 }
-// Arte a partir do cache (ou do match recém-achado): {appid, ...campos}.
-function steamArtFromCache(entry) {
-  if (!entry || !/^\d+$/.test(String(entry.appid || ''))) return null;
-  return { appid: String(entry.appid),
-    ...steamCoverUrls(entry.appid, { tinyImage: entry.tinyImage || entry.tiny_image,
-      headerImage: entry.headerImage || entry.header_image,
-      capsuleImage: entry.capsuleImage || entry.capsule_image,
-      capsuleImageV5: entry.capsuleImageV5 || entry.capsule_imagev5,
-      iconUrl: entry.iconUrl || entry.icon }) };
-}
 // appdetails (filters=basic) -> metadados p/ cache/nome/DLC. É daqui que
 // sai a confirmação de DLC (type + fullgame) e as URLs exatas de
 // header/capsule com hash — nunca chute por nome.
-function parseSteamAppDetails(json, appid) {
-  const id = String(appid || '').trim();
+// Nó data do appdetails, ou null se a Steam não confirmou o appid.
+function steamAppData(json, appid) {
+  const id = strTrim(appid);
   const node = json && (json[id] || json[Number(id)]);
   const data = node && node.success ? node.data : null;
-  if (!data || typeof data !== 'object') return null;
-  const type = String(data.type || '').toLowerCase();
+  return data && typeof data === 'object' ? data : null;
+}
+function parseSteamAppDetails(json, appid) {
+  const id = strTrim(appid);
+  const data = steamAppData(json, id);
+  if (!data) return null;
+  const type = lower(data.type);
   const fullgame = data.fullgame && typeof data.fullgame === 'object' ? data.fullgame : null;
-  const parentAppid = fullgame && /^\d+$/.test(String(fullgame.appid || ''))
-    ? String(fullgame.appid) : '';
+  const parentAppid = numericAppid(fullgame && fullgame.appid);
   return {
-    appid: String(data.steam_appid || id), name: String(data.name || ''),
+    appid: String(data.steam_appid || id), name: str(data.name),
     type, isDlc: type === 'dlc', parentAppid,
-    parentName: fullgame ? String(fullgame.name || '') : '',
-    headerImage: String(data.header_image || ''),
-    capsuleImage: String(data.capsule_image || ''),
-    capsuleImageV5: String(data.capsule_imagev5 || ''),
-    iconUrl: String(data.icon || ''),
+    parentName: fullgame ? str(fullgame.name) : '',
+    headerImage: str(data.header_image),
+    capsuleImage: str(data.capsule_image),
+    capsuleImageV5: str(data.capsule_imagev5),
+    iconUrl: str(data.icon),
     dlcAppids: Array.isArray(data.dlc) ? data.dlc.map(String).filter(x => /^\d+$/.test(x)) : [],
-    isFree: Boolean(data.is_free),
-    description: String(data.short_description || '').replace(/<[^>]*>/g, ' ')
+    isFree: bool(data.is_free),
+    description: str(data.short_description).replace(/<[^>]*>/g, ' ')
       .replace(/\s+/g, ' ').trim().slice(0, 600),
   };
 }
@@ -297,50 +264,38 @@ function parseLibraryFolders(text) {
   const root = parseKeyValues(text);
   const folders = root.libraryfolders || root.LibraryFolders || {};
   const out = [];
-  for (const v of Object.values(folders)) {
+  for (const v of values(folders)) {
     if (typeof v === 'string') out.push(v);
     else if (v && typeof v.path === 'string') out.push(v.path);
   }
-  return [...new Set(out)];
+  return unique(out);
 }
 
 // Ferramentas/redistribuíveis da Steam que aparecem como "jogo" instalado
 // (ex.: Steamworks Common Redistributables no print do Erik). Não são jogos.
-const STEAM_TOOL_APPIDS = new Set([
-  '228980', // Steamworks Common Redistributables
-  '1070560', // Steam Linux Runtime 1.0 (scout)
-  '1391110', // Steam Linux Runtime 2.0 (soldier)
-  '1628350', // Steam Linux Runtime 3.0 (sniper)
-  '858280', '930400', '961940', '1161040', '1245040', '1420170',
-  '1493710', '1887720', '2180100', '2348590', '2805730', // Proton (várias versões)
-  '250820', // SteamVR
-]);
-const STEAM_TOOL_NAME = /^(steamworks common redistributables|proton\b.*|steam linux runtime.*|steamvr\b.*|.*\bdedicated server\b.*|.*\bsdk\b.*)$/i;
+const STEAM_TOOL_APPIDS = new Set('228980|1070560|1391110|1628350|858280|930400|961940|1161040|1245040|1420170|1493710|1887720|2180100|2348590|2805730|250820'.split('|'));
+const STEAM_TOOL_NAME = /(steamworks common redistributables|^proton\b|steam linux runtime|^steamvr\b|\bdedicated server\b|\bsdk\b)/i;
 function isSteamTool(appid, name) {
-  return STEAM_TOOL_APPIDS.has(String(appid)) || STEAM_TOOL_NAME.test(String(name || '').trim());
+  return STEAM_TOOL_APPIDS.has(String(appid)) || STEAM_TOOL_NAME.test(strTrim(name));
 }
 // Nome inútil vindo do appmanifest: vazio ou o padrão "appid_304050" que
 // alguns jogos têm gravado no manifesto. Precisa buscar o nome real.
 function isUselessSteamName(name, appid) {
-  const n = String(name || '').trim();
+  const n = strTrim(name);
   // Inclui os provisórios de versões antigas ("Jogo Steam 1145360"):
   // tratá-los como nome real era o que os tornava eternos.
-  return !n || /^\d{3,}$/.test(n) // número cru nunca é nome
-    || new RegExp(`^appid[_\\s-]?${appid}$`, 'i').test(n)
-    || /^appid[_\\s-]?\d+$/i.test(n)
-    || /^jogo (steam|da epic)\b.*\d/i.test(n)
-    || /^buscando nome/i.test(n);
+  return !n || /^(\d{3,}$|appid[_\s-]?\d+$|jogo (steam|da epic)\b.*\d|buscando nome)/i.test(n);
 }
 function parseAppManifest(text, libraryPath) {
   const root = parseKeyValues(text);
   const app = root.AppState || root.appstate || {};
-  const appid = String(app.appid || '').trim();
+  const appid = strTrim(app.appid);
   if (!appid) return null;
-  const rawName = String(app.name || '').trim();
+  const rawName = strTrim(app.name);
   if (isSteamTool(appid, rawName)) return null;
   const needsName = isUselessSteamName(rawName, appid);
   const installDirName = String(app.installdir || rawName || appid);
-  const installLocation = libraryPath ? path.win32.join(libraryPath, 'steamapps', 'common', installDirName) : '';
+  const installLocation = libraryPath ? winJoin(libraryPath, 'steamapps', 'common', installDirName) : '';
   return {
     id: `steam:${appid}`, source: 'steam', appid, installed: true, accountPlaytimeMinutes: null,
     type: '', isDlc: false, parentAppid: '',
@@ -380,22 +335,22 @@ function scanSteamLibrary(libraryPath, fsImpl = fs) {
 // descartava jogo já instalado; (3) só um caminho fixo de manifests era
 // lido, sem derivar do registro nem das variáveis de ambiente.
 function prettifyAppName(appName) {
-  return String(appName || '')
+  return str(appName)
     .replace(/[_-]+/g, ' ')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/\s+/g, ' ')
     .trim();
 }
 function parseEpicManifest(jsonText) {
-  let m; try { m = JSON.parse(jsonText); } catch { return null; }
+  let m; try { m = jsonParse(jsonText); } catch { return null; }
   if (!m || typeof m !== 'object') return null;
-  const appName = String(m.AppName || m.AppId || '').trim();
-  const catalogItemId = String(m.CatalogItemId || '').trim();
-  const displayName = String(m.DisplayName || '').trim();
+  const appName = strTrim(m.AppName || m.AppId);
+  const catalogItemId = strTrim(m.CatalogItemId);
+  const displayName = strTrim(m.DisplayName);
   const name = displayName || prettifyAppName(appName);
   if (!name || (!appName && !catalogItemId)) return null;
-  const installLocation = String(m.InstallLocation || '').trim();
-  const launchExeRaw = String(m.LaunchExecutable || '').trim();
+  const installLocation = strTrim(m.InstallLocation);
+  const launchExeRaw = strTrim(m.LaunchExecutable);
   // Incompleto de verdade = download não terminou: sem pasta ou sem exe.
   // Se tem pasta + exe, o jogo está instalado mesmo com a flag ligada.
   if (m.bIsIncomplete && (!installLocation || !launchExeRaw)) return null;
@@ -403,7 +358,7 @@ function parseEpicManifest(jsonText) {
   if (launchExeRaw) {
     launchExecutable = path.win32.isAbsolute(launchExeRaw)
       ? launchExeRaw
-      : (installLocation ? path.win32.join(installLocation, launchExeRaw) : launchExeRaw);
+      : (installLocation ? winJoin(installLocation, launchExeRaw) : launchExeRaw);
   }
   let launchUri = '';
   if (m.CatalogNamespace && catalogItemId && appName) {
@@ -412,17 +367,16 @@ function parseEpicManifest(jsonText) {
   }
   // DLC da Epic instalada: só marca com confirmação do manifesto
   // (jogo base nomeado), nunca por nome parecido.
-  const mainGameAppName = String(m.MainGameAppName || m.mainGameAppName || '').trim();
-  const isDlc = Boolean(mainGameAppName && mainGameAppName !== appName)
-    || /^(dlc|addon)$/i.test(String(m.AppType || m.appType || ''));
+  const mainGameAppName = strTrim(m.MainGameAppName || m.mainGameAppName);
+  const isDlc = bool(mainGameAppName && mainGameAppName !== appName)
+    || /^(dlc|addon)$/i.test(str(m.AppType || m.appType));
   return {
     id: `epic:${appName || catalogItemId}`, source: 'epic', appid: appName || catalogItemId,
     installed: true, accountPlaytimeMinutes: null,
     type: isDlc ? 'dlc' : '', isDlc, parentAppid: mainGameAppName,
-    namespace: String(m.CatalogNamespace || ''), catalogItemId,
+    namespace: str(m.CatalogNamespace), catalogItemId,
     name, installLocation,
-    executable: launchExecutable, launchUri, cover: '', header: '', hero: '', capsule: '', logo: '', icon: '',
-    coverCandidates: [], heroCandidates: [], headerCandidates: [], logoCandidates: [], iconCandidates: [],
+    executable: launchExecutable, launchUri, ...blankArt(),
     sizeBytes: Number(m.InstallSize || 0) || null,
     lastPlayedUnix: null,
   };
@@ -433,27 +387,27 @@ function epicManifestDirs(env = {}, registryValues = {}) {
   const dirs = [];
   const add = d => { if (d && !dirs.some(x => x.toLowerCase() === String(d).toLowerCase())) dirs.push(String(d)); };
   const programData = env.ProgramData || env.PROGRAMDATA;
-  if (programData) add(path.win32.join(programData, 'Epic', 'EpicGamesLauncher', 'Data', 'Manifests'));
+  if (programData) add(winJoin(programData, 'Epic', 'EpicGamesLauncher', 'Data', 'Manifests'));
   const allUsers = env.ALLUSERSPROFILE;
-  if (allUsers) add(path.win32.join(allUsers, 'Epic', 'EpicGamesLauncher', 'Data', 'Manifests'));
+  if (allUsers) add(winJoin(allUsers, 'Epic', 'EpicGamesLauncher', 'Data', 'Manifests'));
   add('C:\\ProgramData\\Epic\\EpicGamesLauncher\\Data\\Manifests');
   if (registryValues.appDataPath) {
     // AppDataPath costuma apontar para ...\EpicGamesLauncher\Data
-    add(path.win32.join(registryValues.appDataPath, 'Manifests'));
-    add(path.win32.join(registryValues.appDataPath, 'Data', 'Manifests'));
+    add(winJoin(registryValues.appDataPath, 'Manifests'));
+    add(winJoin(registryValues.appDataPath, 'Data', 'Manifests'));
   }
   if (registryValues.launcherPath) {
-    add(path.win32.join(path.win32.dirname(registryValues.launcherPath), 'Data', 'Manifests'));
+    add(winJoin(winDir(registryValues.launcherPath), 'Data', 'Manifests'));
   }
   return dirs;
 }
 function scanEpicManifests(dir, fsImpl = fs, depth = 0) {
-  let entries = [];
-  try { entries = fsImpl.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+  let dirEntries = [];
+  try { dirEntries = fsImpl.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
   const games = [];
   const join = dir.includes('\\') ? path.win32.join : path.join;
-  for (const entry of entries) {
-    const name = typeof entry === 'string' ? entry : entry.name;
+  for (const entry of dirEntries) {
+    const name = direntName(entry);
     const full = join(dir, name);
     const isDir = typeof entry === 'string' ? false : entry.isDirectory();
     if (isDir && depth < 2) { games.push(...scanEpicManifests(full, fsImpl, depth + 1)); continue; }
@@ -477,8 +431,8 @@ module.exports = {
   mergeArtCacheEntry, hasHashedArtUrl, hasArtUrls, artCacheState,
   hasProvenArt, hasNonSteamArtSource,
   invalidateFailedArtCache, createArtRetryTracker,
-  ART_CACHE_TTL_MS, parseSteamAppDetails,
-  steamArtFromCache, parseLibraryFolders, parseAppManifest, scanSteamLibrary,
+  ART_CACHE_TTL_MS, parseSteamAppDetails, steamAppData,
+  parseLibraryFolders, parseAppManifest, scanSteamLibrary,
   parseEpicManifest, scanEpicManifests, scanEpic, epicManifestDirs,
   isSteamTool, isUselessSteamName, prettifyAppName,
 };
