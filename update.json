@@ -2,7 +2,7 @@
   "version": "0.5.1",
   "notes": "Conquistas em cards com ícones, descrição e filtros para feitas e não feitas; página do jogo com requisitos mínimos da Steam e comparação da RAM do PC.",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "e0957a248b180cb252f5c98ad2ced8fa9ca9d9725b448e2cec33d5f2b24f90db",
+  "sha256": "5914034377a74a9e16eb0dabcc6bcaaa8f017fc06660ac9a2ad57c269c50948a",
   "encoding": "gzip",
   "minVersion": "0.4.1"
 }
