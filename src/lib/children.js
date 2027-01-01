@@ -1,3 +1,4 @@
+const { isFn, txt } = require('./text');
 // Registro dos processos ajudantes que o launcher spawna (observador
 // F9, PresentMon...). Fechar o app mata a ÁRVORE de cada um: processo
 // filho preso segurando arquivo era a causa provável do instalador
@@ -6,11 +7,10 @@
 function createChildRegistry({ isWin = false, execFileSync = null } = {}) {
   const children = new Set();
   function track(child) {
-    if (!child || typeof child.once !== 'function') return child;
+    if (!child || !isFn(child.once)) return child;
     children.add(child);
     const done = () => children.delete(child);
-    child.once('exit', done);
-    child.once('error', done);
+    for (const ev of ['exit', 'error']) child.once(ev, done);
     return child;
   }
   function killTree(child) {
@@ -22,7 +22,7 @@ function createChildRegistry({ isWin = false, execFileSync = null } = {}) {
       // /T mata a árvore (PowerShell pode ter filho); síncrono e com
       // teto p/ garantir que morreu antes de o app sair.
       try {
-        execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'],
+        execFileSync('taskkill', ['/pid', txt(pid), '/T', '/F'],
           { windowsHide: true, timeout: 3000, stdio: 'ignore' });
       } catch { /* já morreu */ }
     }
