@@ -25,6 +25,7 @@ const { parseTasklistCsv, snapshotPids, createSessionController,
 const { createF9LineBuffer, createF9ToggleGate, canOpenOverlay,
   shouldRunF9Watcher, shouldAutoShowOverlay, decideF9Toggle, buildF9WatcherCommand,
   createF9WatcherSupervisor } = require('./lib/f9watcher');
+const os = require('os');
 const isWin = process.platform === 'win32';
 let mainWin = null, overlayWin = null, tray = null;
 let quitting = false;
@@ -2306,6 +2307,31 @@ ipcMain.handle('game:achievements', async (_e, id) => {
   const game = games.find(g => g.id === id);
   if (!game) return { error: 'Jogo não encontrado. Atualize a biblioteca.' };
   return fetchAchievements(game);
+});
+ipcMain.handle('game:requirements', async (_e, id) => {
+  const game = games.find(g => g.id === id);
+  if (!game) return { error: 'Jogo não encontrado. Atualize a biblioteca.' };
+  const appid = /^\d+$/.test(String(game.appid || '')) ? String(game.appid) : '';
+  if ((game.storeSource || game.source) !== 'steam' || !appid) return { available: false, reason: 'Requisitos oficiais indisponíveis para esta origem.' };
+  try {
+    const url = `https://store.steampowered.com/api/appdetails?appids=${appid}&cc=br&l=portuguese`;
+    const { ok, json } = await fetchJson(url, {}, 12000);
+    const node = ok && json && (json[appid] || json[Number(appid)]);
+    const data = node && node.success ? node.data : null;
+    const pc = data && data.pc_requirements || {};
+    const minimum = typeof pc.minimum === 'string' ? pc.minimum : '';
+    const recommended = typeof pc.recommended === 'string' ? pc.recommended : '';
+    if (!minimum && !recommended) return { available: false, reason: 'A loja não publicou requisitos para este jogo.' };
+    const cpus = os.cpus();
+    let gpu = [];
+    if (isWin) gpu = await new Promise(resolve => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join "|"'], { windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024 }, (_err, stdout) => resolve(String(stdout || '').split('|').map(x => x.trim()).filter(Boolean))));
+    const ramGb = Math.round(os.totalmem() / (1024 ** 3) * 10) / 10;
+    const match = minimum.match(/(\d+(?:[.,]\d+)?)\s*(GB|MB)\s*(?:of\s+)?(?:RAM|memory)/i) || minimum.match(/(?:RAM|memory)[^\d]{0,20}(\d+(?:[.,]\d+)?)\s*(GB|MB)/i);
+    const minRamGb = match ? Number(match[1].replace(',', '.')) / (/MB/i.test(match[2]) ? 1024 : 1) : null;
+    return { available: true, name: String(data.name || game.name || ''), minimum, recommended,
+      system: { cpu: cpus[0]?.model || 'Desconhecida', cores: cpus.length, ramGb, os: `${process.platform} ${os.release()}`, gpu },
+      ram: { minimumGb: minRamGb, actualGb: ramGb, status: minRamGb == null ? 'unknown' : ramGb < minRamGb ? 'below' : 'meets' } };
+  } catch (e) { return { error: e.message || 'Não foi possível buscar os requisitos agora.' }; }
 });
 
 // Instância única, como Steam/Epic: abrir de novo só traz a janela
