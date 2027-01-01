@@ -8,7 +8,7 @@
 // sem Electron) para poder ser testado com `node --test`.
 const crypto = require('crypto');
 const zlib = require('zlib');
-const { strTrim, str, lowerTrim, jsonParse } = require('./text');
+const { strTrim, str, lowerTrim, jsonParse, num, txt, isArr, isObj, isStr, squashTrim } = require('./text');
 
 const UPDATE_PACKAGE_PATH = 'updates/app.asar.b64';
 const REPO = 'Erikkkkjk/Lume-Launcher';
@@ -19,17 +19,14 @@ const REPO = 'Erikkkkjk/Lume-Launcher';
 // então um espelho desatualizado/adulterado nunca é aplicado.
 function mirrorUrls(repoPath) {
   const clean = str(repoPath).replace(/^\/+/, '');
-  const mirror = (label, url, headers = {}) => ({ label, url, headers });
   return [
-    mirror('GitHub raw',
-      `https://raw.githubusercontent.com/${REPO}/main/${clean}`),
-    mirror('jsDelivr',
-      `https://cdn.jsdelivr.net/gh/${REPO}@main/${clean}`),
-    mirror('API do GitHub',
+    ['GitHub raw', `https://raw.githubusercontent.com/${REPO}/main/${clean}`],
+    ['jsDelivr', `https://cdn.jsdelivr.net/gh/${REPO}@main/${clean}`],
+    ['API do GitHub',
       `https://api.github.com/repos/${REPO}/contents/${clean}?ref=main`,
       { Accept: 'application/vnd.github.raw+json',
-        'X-GitHub-Api-Version': '2022-11-28' }),
-  ];
+        'X-GitHub-Api-Version': '2022-11-28' }],
+  ].map(([label, url, headers = {}]) => ({ label, url, headers }));
 }
 
 function manifestMirrorUrls() {
@@ -62,19 +59,17 @@ function packageMirrorUrls(asarUrl) {
 // externo de aplicação copia para resources\app.asar, já com o app
 // fechado.
 function payloadFileName(version) {
-  const safe = String(version == null ? '' : version).replace(/[^0-9A-Za-z.-]/g, '');
+  const safe = txt(version == null ? '' : version).replace(/[^0-9A-Za-z.-]/g, '');
   return `app-${safe || 'nova'}.bin`;
 }
 
 // Remove caminhos do usuário e URLs de um código de erro antes de ele
 // aparecer na tela (print não pode vazar C:\Users\<nome>\...).
 function sanitizeErrorCode(text) {
-  return str(text)
+  return squashTrim(str(text)
     .replace(/[A-Za-z]:\\[^\s)'"]+/g, '<caminho>')
     .replace(/\/(?:home|Users|tmp|var|etc)\/[^\s)'"]+/g, '<caminho>')
-    .replace(/https?:\/\/[^\s)'"]+/g, '<endereço>')
-    .replace(/\s+/g, ' ')
-    .trim()
+    .replace(/https?:\/\/[^\s)'"]+/g, '<endereço>'))
     .slice(0, 140);
 }
 
@@ -83,12 +78,12 @@ function sanitizeErrorCode(text) {
 function describeUpdateError(err) {
   if (!err) return 'erro desconhecido';
   if (err.updateCode) return sanitizeErrorCode(err.updateCode) || 'erro desconhecido';
-  const cause = err.cause && typeof err.cause === 'object' ? err.cause : null;
+  const cause = isObj(err.cause) ? err.cause : null;
   const code = err.code || (cause && cause.code);
-  if (code) return String(code);
+  if (code) return txt(code);
   const name = err.name || '';
   if (name === 'TimeoutError' || name === 'AbortError') return 'tempo esgotado';
-  const message = String(err.message || err);
+  const message = txt(err.message || err);
   const http = message.match(/HTTP\s+(\d{3})/i);
   if (http) return `HTTP ${http[1]}`;
   if (/invalid package/i.test(message)) return 'pacote inválido';
@@ -109,8 +104,8 @@ function updateError(code, message) {
 
 // "0.3.0" -> [0, 3, 0]; retorna null para qualquer formato inesperado.
 function parseVersion(v) {
-  const m = String(v == null ? '' : v).trim().match(/^v?(\d+)\.(\d+)\.(\d+)$/);
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  const m = txt(v == null ? '' : v).trim().match(/^v?(\d+)\.(\d+)\.(\d+)$/);
+  return m ? [num(m[1]), num(m[2]), num(m[3])] : null;
 }
 
 // -1 se a < b, 0 se iguais, 1 se a > b. Versões inválidas contam como 0.0.0.
@@ -129,7 +124,7 @@ function sha256Hex(buffer) {
 
 // Comparação em tempo constante; hash esperado precisa ser hex de 64 chars.
 function verifySha256(buffer, expectedHex) {
-  const expected = String(expectedHex == null ? '' : expectedHex).trim().toLowerCase();
+  const expected = txt(expectedHex == null ? '' : expectedHex).trim().toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(expected)) return false;
   const actual = Buffer.from(sha256Hex(buffer), 'utf8');
   const wanted = Buffer.from(expected, 'utf8');
@@ -139,7 +134,7 @@ function verifySha256(buffer, expectedHex) {
 // Valida e normaliza o manifesto baixado. Lança Error com mensagem curta
 // se algo estiver fora do formato — o chamador trata como erro silencioso.
 function validateManifest(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+  if (!isObj(raw) || isArr(raw)) {
     throw new Error('manifesto inválido');
   }
   const version = strTrim(raw.version).replace(/^v/, '');
@@ -153,7 +148,7 @@ function validateManifest(raw) {
   const sha256 = lowerTrim(raw.sha256);
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error('manifesto sem sha256 válido');
   const minVersion = raw.minVersion == null ? null
-    : String(raw.minVersion).trim().replace(/^v/, '');
+    : txt(raw.minVersion).trim().replace(/^v/, '');
   if (minVersion !== null && !parseVersion(minVersion)) {
     throw new Error('manifesto: minVersion inválida');
   }
@@ -166,7 +161,7 @@ function validateManifest(raw) {
   const encoding = raw.encoding === 'gzip' ? 'gzip' : 'raw';
   return {
     version,
-    notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 500) : '',
+    notes: isStr(raw.notes) ? raw.notes.slice(0, 500) : '',
     asarUrl,
     sha256,
     minVersion,
@@ -280,59 +275,58 @@ function decodePackage(text, manifest) {
 // arquivo do script. Esta função é pura (só gera o texto) para ser
 // testada sem Windows.
 function buildApplyBatchScript() {
-  return [
-    '@echo off',
-    'setlocal EnableExtensions',
-    'set "LOG=%LU_LOG%"',
-    '>>"%LOG%" echo inicio %LU_FROM%->%LU_TO%',
-    'echo iniciado>"%LU_MARKER%"',
-    'set /a W=0',
-    ':w',
-    'tasklist /FI "PID eq %LU_PID%" /NH 2>nul | findstr /R /C:" %LU_PID% " >nul',
-    'if errorlevel 1 goto ex',
-    'if %W% GEQ 90 goto wt',
-    'ping -n 2 127.0.0.1 >nul',
-    'set /a W+=1',
-    'goto w',
-    ':wt',
-    '>>"%LOG%" echo timeout 90s; seguindo',
-    'goto cp',
-    ':ex',
-    '>>"%LOG%" echo encerrado %W%s',
-    ':cp',
-    'set "B=%LU_TARGET%.bak"',
-    'set /a T=0',
-    'set "OK="',
-    ':cl',
-    'copy /Y "%LU_TARGET%" "%B%" >nul 2>>"%LOG%"',
-    'if errorlevel 1 goto cf',
-    'copy /Y "%LU_SOURCE%" "%LU_TARGET%" >nul 2>>"%LOG%"',
-    'if errorlevel 1 goto cf',
-    'for %%A in ("%LU_SOURCE%") do set "SS=%%~zA"',
-    'for %%A in ("%LU_TARGET%") do set "DS=%%~zA"',
-    'if not "%SS%"=="%DS%" goto cf',
-    'set "OK=1"',
-    'goto dc',
-    ':cf',
-    'set /a T+=1',
-    'if %T% GEQ 30 goto dc',
-    'ping -n 2 127.0.0.1 >nul',
-    'goto cl',
-    ':dc',
-    'if defined OK goto ok',
-    '>>"%LOG%" echo FALHA %T%x; restaurando o backup',
-    'if exist "%B%" copy /Y "%B%" "%LU_TARGET%" >nul 2>>"%LOG%"',
-    '>"%LU_RESULT%" echo {"status":"failed","from":"%LU_FROM%","to":"%LU_TO%","error":"copy-failed"}',
-    'goto relaunch',
-    ':ok',
-    '>>"%LOG%" echo ok %T%x %DS%B',
-    '>"%LU_RESULT%" echo {"status":"success","from":"%LU_FROM%","to":"%LU_TO%"}',
-    ':relaunch',
-    '>>"%LOG%" echo relancando',
-    'start "" "%LU_EXE%"',
-    'if errorlevel 1 >>"%LOG%" echo erro ao relancar',
-    '',
-  ].join('\r\n');
+  // Template + CRLF: mesmo .cmd, sem o custo do array de linhas.
+  return `@echo off
+setlocal EnableExtensions
+set "LOG=%LU_LOG%"
+>>"%LOG%" echo inicio %LU_FROM%->%LU_TO%
+echo iniciado>"%LU_MARKER%"
+set /a W=0
+:w
+tasklist /FI "PID eq %LU_PID%" /NH 2>nul | findstr /R /C:" %LU_PID% " >nul
+if errorlevel 1 goto ex
+if %W% GEQ 90 goto wt
+ping -n 2 127.0.0.1 >nul
+set /a W+=1
+goto w
+:wt
+>>"%LOG%" echo timeout 90s
+goto cp
+:ex
+>>"%LOG%" echo encerrado %W%s
+:cp
+set "B=%LU_TARGET%.bak"
+set /a T=0
+set "OK="
+:cl
+copy /Y "%LU_TARGET%" "%B%" >nul 2>>"%LOG%"
+if errorlevel 1 goto cf
+copy /Y "%LU_SOURCE%" "%LU_TARGET%" >nul 2>>"%LOG%"
+if errorlevel 1 goto cf
+for %%A in ("%LU_SOURCE%") do set "SS=%%~zA"
+for %%A in ("%LU_TARGET%") do set "DS=%%~zA"
+if not "%SS%"=="%DS%" goto cf
+set "OK=1"
+goto dc
+:cf
+set /a T+=1
+if %T% GEQ 30 goto dc
+ping -n 2 127.0.0.1 >nul
+goto cl
+:dc
+if defined OK goto ok
+>>"%LOG%" echo FALHA %T%x; restaurando o backup
+if exist "%B%" copy /Y "%B%" "%LU_TARGET%" >nul 2>>"%LOG%"
+>"%LU_RESULT%" echo {"status":"failed","from":"%LU_FROM%","to":"%LU_TO%","error":"copy-failed"}
+goto relaunch
+:ok
+>>"%LOG%" echo ok %T%x %DS%B
+>"%LU_RESULT%" echo {"status":"success","from":"%LU_FROM%","to":"%LU_TO%"}
+:relaunch
+>>"%LOG%" echo relancando
+start "" "%LU_EXE%"
+if errorlevel 1 >>"%LOG%" echo erro ao relancar
+`.replace(/\n/g, '\r\n');
 }
 
 // Lê o update-result.json gravado pelo aplicador. Retorna null para
@@ -340,12 +334,12 @@ function buildApplyBatchScript() {
 function parseUpdateResult(text) {
   let raw = null;
   try { raw = jsonParse(strTrim(text)); } catch { return null; }
-  if (!raw || typeof raw !== 'object') return null;
+  if (!isObj(raw)) return null;
   if (raw.status !== 'success' && raw.status !== 'failed') return null;
-  const from = parseVersion(raw.from) ? String(raw.from) : null;
-  const to = parseVersion(raw.to) ? String(raw.to) : null;
+  const from = parseVersion(raw.from) ? txt(raw.from) : null;
+  const to = parseVersion(raw.to) ? txt(raw.to) : null;
   if (!to) return null;
-  return { status: raw.status, from, to, error: typeof raw.error === 'string' ? raw.error : '' };
+  return { status: raw.status, from, to, error: isStr(raw.error) ? raw.error : '' };
 }
 
 // Mensagem em pt-BR para as configurações na primeira abertura depois de
@@ -354,20 +348,20 @@ function parseUpdateResult(text) {
 // pendência e a versão não mudou, o aplicador não concluiu — e o usuário
 // fica sabendo, em vez de silêncio.
 function startupUpdateMessage(result, pending, currentVersion) {
-  const applied = `Atualização aplicada com sucesso: versão ${currentVersion}.`;
+  const applied = `Atualização com sucesso: versão ${currentVersion}.`;
   if (result && result.status === 'success') {
     return compareVersions(currentVersion, result.to) >= 0
       ? applied
-      : `Atualização p/ ${result.to} aplicada, mas abriu na ${currentVersion}. Verifique.`;
+      : `P/ ${result.to} aplicada, mas abriu na ${currentVersion}.`;
   }
   if (result && result.status === 'failed') {
-    return `A atualização p/ ${result.to} não foi aplicada (versão ${currentVersion}). `
-      + 'Motivo no log; verifique de novo.';
+    return `Atualização p/ ${result.to} não foi aplicada (${currentVersion}). `
+      + 'Motivo no log.';
   }
   if (pending && parseVersion(pending.to)) {
     return compareVersions(currentVersion, pending.to) < 0
-      ? `A atualização p/ ${pending.to} não foi concluída (versão ${currentVersion}). `
-        + 'Verifique de novo; se repetir, use o instalador recente.'
+      ? `Atualização p/ ${pending.to} não foi concluída (${currentVersion}). `
+        + 'Se repetir, use o instalador recente.'
       : applied;
   }
   return null;
