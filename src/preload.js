@@ -8,7 +8,7 @@ for (const [name, channel] of pairs(
   + 'addManual=game:add-manual,addGameFolder=game:add-folder,'
   + 'removeGameFolder=game:remove-folder,toggleFavorite=game:favorite,'
   + 'saveSettings=settings:save,requestFpsElevation=fps:request-elevation,'
-  + 'fetchAchievements=game:achievements,searchCatalog=catalog:search,'
+  + 'fetchAchievements=game:achievements,searchCatalog=catalog:search,getStoreHome=store:home,refreshStoreHome=store:home,'
   + 'markOwned=game:mark-owned,setGamePath=game:set-path,'
   + 'fetchGameDetails=game:details,connectSteam=account:steam-connect,'
   + 'disconnectSteam=account:steam-disconnect,connectEpic=account:epic-connect,'
