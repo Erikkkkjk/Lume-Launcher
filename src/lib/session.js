@@ -26,20 +26,21 @@
 // ou real no formato do CIM: [{ProcessId, Name, ExecutablePath,
 // ParentProcessId?, CreationDate?}] (tasklist sem caminho também serve).
 const path = require('path');
+const { lower, strTrim, str, nowMs, winBase, jsonParse, max, round, isFn, bool, fin, exeSet } = require('./text');
 
 // ---------- normalização ----------
-const normPath = p => String(p || '').replace(/\//g, '\\').toLowerCase();
-const compact = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const normPath = p => str(p).replace(/\//g, '\\').toLowerCase();
+const compact = s => lower(s).replace(/[^a-z0-9]/g, '');
 const dirPrefix = dir => (dir ? normPath(dir).replace(/\\+$/, '') + '\\' : '');
 
 function parseStartedAtMs(value) {
   if (value == null || value === '') return null;
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'number' && fin(value)) return value;
   const text = String(value);
   const dotNet = text.match(/\/Date\((-?\d+)(?:[+-]\d+)?\)\//); // ConvertTo-Json do PS 5.1
   if (dotNet) return Number(dotNet[1]);
   const parsed = Date.parse(text);
-  return Number.isFinite(parsed) ? parsed : null;
+  return fin(parsed) ? parsed : null;
 }
 // Aceita CIM (ProcessId/Name/ExecutablePath), tasklist e variantes
 // camelCase, p/ o main não precisar traduzir nada antes de chamar.
@@ -47,9 +48,9 @@ function normalizeProcess(p) {
   if (!p || typeof p !== 'object') return null;
   const pid = Number(p.ProcessId ?? p.processId ?? p.pid ?? p.PID);
   const name = String(p.Name ?? p.name ?? '').trim();
-  if (!Number.isFinite(pid) && !name) return null;
+  if (!fin(pid) && !name) return null;
   return {
-    pid: Number.isFinite(pid) ? pid : null,
+    pid: fin(pid) ? pid : null,
     name,
     executablePath: String(p.ExecutablePath ?? p.executablePath ?? p.path ?? ''),
     parentPid: Number(p.ParentProcessId ?? p.parentProcessId ?? p.parentPid) || null,
@@ -76,11 +77,11 @@ function isOwnProcess(p) {
 // Ajudante: acompanha o jogo (anticheat/crash/launcher/overlay), mantém a
 // sessão viva, mas não é o processo principal nem alvo do PresentMon.
 const HELPER_PATTERNS = [
-  ['anticheat', /(easyanticheat|battleye|anticheat|anti-cheat|vanguard|vgc\.exe|vgk\.exe|beservice|ace[-_ ]|anticheatexpert|sguard|tenprotect|mhyprot|hoyokprotect|kprotect)/i],
-  ['crash', /(crashpad|crashreport|crashhandler|crashreporter|werfault)/i],
+  ['anticheat', /(battleye|anti-?cheat|vanguard|vg[ck]\.exe|beservice|ace[-_ ]|mhyprot|hoyokprotect)/i],
+  ['crash', /(crash(pad|report(er)?|handler)|werfault)/i],
   ['overlay', /(gameoverlayui|overlay|rtss|rivatuner|fpsmonitor)/i],
-  ['updater', /(updater|update[-_ ]?helper|setup|unins|redist|vcredist|dxsetup|dotnet|ngen)/i],
-  ['launcher', /(launcher|bootstrapper|riotclient|epicgameslauncher|steamwebhelper)/i],
+  ['updater', /(update(r|[-_ ]?helper)|setup|unins|redist|dotnet|ngen)/i],
+  ['launcher', /(launcher|bootstrapper|riotclient|steamwebhelper)/i],
   ['helper', /(helper|service[-_ ]?host|watchdog)/i],
 ];
 function classifyHelperProcess(p) {
@@ -92,24 +93,13 @@ function classifyHelperProcess(p) {
 // Ruído: processo do Windows/loja/app comum que surge depois do clique
 // sem ser o jogo. Nunca confirma sessão sozinho (mas steam.exe e o
 // launcher da Epic como PAI de um processo novo são sinal forte).
-const NOISE_NAMES = new Set([
-  'steam.exe', 'epicgameslauncher.exe', 'steamwebhelper.exe', 'gameoverlayui.exe',
-  'powershell.exe', 'pwsh.exe', 'cmd.exe', 'conhost.exe', 'dllhost.exe',
-  'runtimebroker.exe', 'searchhost.exe', 'searchindexer.exe', 'textinputhost.exe',
-  'applicationframehost.exe', 'shellexperiencehost.exe', 'startmenuexperiencehost.exe',
-  'widgets.exe', 'widgetservice.exe', 'msedgewebview2.exe', 'explorer.exe',
-  'dwm.exe', 'csrss.exe', 'winlogon.exe', 'fontdrvhost.exe', 'sihost.exe',
-  'taskhostw.exe', 'ctfmon.exe', 'discord.exe', 'obs64.exe', 'obs32.exe',
-  'gamebar.exe', 'gamebarftserver.exe', 'xboxgamebar.exe', 'nvidia overlay.exe',
-  'nvcontainer.exe', 'presentmon.exe', 'werfault.exe', 'wermgr.exe',
-  'browser_broker.exe', 'smartscreen.exe', 'securityhealthservice.exe',
-]);
-const STORE_LAUNCHER_NAMES = new Set(['steam.exe', 'epicgameslauncher.exe', 'steamwebhelper.exe']);
+const NOISE_NAMES = exeSet('steam|epicgameslauncher|steamwebhelper|gameoverlayui|powershell|pwsh|cmd|conhost|dllhost|runtimebroker|searchhost|textinputhost|applicationframehost|shellexperiencehost|startmenuexperiencehost|widgets|msedgewebview2|explorer|dwm|sihost|taskhostw|ctfmon|discord|obs64|obs32|gamebar|xboxgamebar|nvcontainer|presentmon|werfault|wermgr|smartscreen');
+const STORE_LAUNCHER_NAMES = exeSet('steam|epicgameslauncher|steamwebhelper');
 // ---------- nomes conhecidos derivados ----------
 function deriveKnownNames({ executable, processName, knownNames, gameName, installLocation } = {}) {
   const out = new Set();
   const add = name => {
-    const base = path.win32.basename(String(name || '').trim()).toLowerCase();
+    const base = winBase(strTrim(name)).toLowerCase();
     if (base) out.add(base.endsWith('.exe') ? base : `${base}.exe`);
   };
   add(processName);
@@ -117,7 +107,7 @@ function deriveKnownNames({ executable, processName, knownNames, gameName, insta
   for (const name of knownNames || []) add(name);
   // Nome do jogo/pasta compactado: "Zenless Zone Zero" -> zenlesszonezero.exe.
   // É só um sinal entre outros (nunca confirma sozinho fora da pasta).
-  for (const label of [gameName, installLocation ? path.win32.basename(normPath(installLocation).replace(/\\+$/, '')) : '']) {
+  for (const label of [gameName, installLocation ? winBase(normPath(installLocation).replace(/\\+$/, '')) : '']) {
     const token = compact(label);
     if (token.length >= 5) out.add(`${token}.exe`);
   }
@@ -125,8 +115,8 @@ function deriveKnownNames({ executable, processName, knownNames, gameName, insta
 }
 function gameNameTokens({ gameName, installLocation, executable } = {}) {
   const tokens = new Set();
-  const stem = executable ? path.win32.basename(String(executable)).replace(/\.exe$/i, '') : '';
-  const folder = installLocation ? path.win32.basename(normPath(installLocation).replace(/\\+$/, '')) : '';
+  const stem = executable ? winBase(String(executable)).replace(/\.exe$/i, '') : '';
+  const folder = installLocation ? winBase(normPath(installLocation).replace(/\\+$/, '')) : '';
   for (const label of [gameName, folder, stem]) {
     const token = compact(label);
     if (token.length >= 6) tokens.add(token);
@@ -152,20 +142,15 @@ function toPidSet(baseline) {
   return null;
 }
 
-const SIGNAL_LABELS = {
-  'exact-executable': 'executável exato do manifesto',
-  'inside-install': 'dentro da pasta de instalação',
-  'known-name': 'nome de executável conhecido',
-  'new-after-launch': 'processo novo após o clique em Jogar',
-  'started-after-launch': 'iniciado depois do lançamento',
-  'foreground': 'janela em primeiro plano',
-  'parent-related': 'filho do launcher/loja ou de processo da pasta do jogo',
-  'path-mentions-game': 'caminho menciona o nome do jogo',
-  'current-pid': 'processo já acompanhado pela sessão',
-  'explicit-pid': 'processo lançado diretamente pelo launcher',
-  'name-only-listing': 'nome conhecido (listagem sem caminho)',
-  'helper-alive': 'ajudante/anticheat do jogo rodando',
-};
+const SIGNAL_LABELS = Object.fromEntries(
+  ('exact-executable=executável certo|inside-install=na pasta do jogo'
+  + '|known-name=nome conhecido|new-after-launch=novo após o clique'
+  + '|started-after-launch=iniciado após o clique|foreground=em primeiro plano'
+  + '|parent-related=filho da loja/pasta do jogo'
+  + '|path-mentions-game=caminho cita o jogo|current-pid=já acompanhado'
+  + '|explicit-pid=lançado pelo launcher|name-only-listing=nome conhecido'
+  + '|helper-alive=ajudante/anticheat rodando')
+    .split('|').map(pair => pair.split('=')));
 const describeSignals = signals => (signals || []).map(s => SIGNAL_LABELS[s] || s).join(' + ');
 
 // Detecção combinada. opts:
@@ -191,7 +176,7 @@ function detectGameProcess(procs, opts = {}) {
   const foregroundPid = Number(
     fg && typeof fg === 'object' ? (fg.pid ?? fg.ProcessId ?? fg.processId) : fg) || null;
   const launchedAtRaw = Number(opts.launchedAt ?? opts.startedAt);
-  const launchedAt = Number.isFinite(launchedAtRaw) ? launchedAtRaw : null;
+  const launchedAt = fin(launchedAtRaw) ? launchedAtRaw : null;
   const installDirs = [opts.installLocation, ...(opts.installLocations || [])].filter(Boolean);
   // Pasta genérica demais (raiz do disco, steamapps\common, Program
   // Files) casaria qualquer processo: não serve como sinal "dentro".
@@ -220,15 +205,15 @@ function detectGameProcess(procs, opts = {}) {
     p.isHelper = p.helperKind !== null;
     p.isNoise = NOISE_NAMES.has(p.name.toLowerCase());
     p.signals = [];
-    p.inside = Boolean(exePath && prefixes.some(pre => exePath.startsWith(pre)));
-    p.exact = Boolean(exePath && exactExe && exePath === exactExe);
+    p.inside = bool(exePath && prefixes.some(pre => exePath.startsWith(pre)));
+    p.exact = bool(exePath && exactExe && exePath === exactExe);
     p.knownName = knownNames.has(p.name.toLowerCase());
     p.explicitName = explicitNames.has(p.name.toLowerCase());
     p.isNew = baseline ? (p.pid != null && !baseline.has(p.pid)) : false;
-    p.startedAfter = Boolean(launchedAt != null && p.startedAtMs != null
+    p.startedAfter = bool(launchedAt != null && p.startedAtMs != null
       && p.startedAtMs >= launchedAt - 2000);
-    p.foreground = Boolean(foregroundPid && p.pid === foregroundPid);
-    p.pathMentions = Boolean(exePath && !p.inside
+    p.foreground = bool(foregroundPid && p.pid === foregroundPid);
+    p.pathMentions = bool(exePath && !p.inside
       && tokens.some(t => compact(exePath).includes(t)));
     if (p.exact) p.signals.push('exact-executable');
     if (p.inside) p.signals.push('inside-install');
@@ -275,7 +260,7 @@ function detectGameProcess(procs, opts = {}) {
     if (currentPid && p.pid === currentPid && !p.isHelper) score += 20; // gruda no atual
     // PID explícito (stub lançado direto) só garante o limiar: um jogo
     // de verdade com sinais melhores tem que conseguir tomar o lugar.
-    if (explicitPid && p.pid === explicitPid) score = Math.max(score, 55);
+    if (explicitPid && p.pid === explicitPid) score = max(score, 55);
     // Listagem sem caminho (tasklist): nome conhecido é o que resta.
     if (p.knownName && !p.executablePath) { score += 20; p.signals.push('name-only-listing'); }
     return score;
@@ -304,17 +289,17 @@ function detectGameProcess(procs, opts = {}) {
     || p.parentRelated || (explicitPid && p.pid === explicitPid)
     || (!baseline && p.inside));
   const helperWeak = helpers.length > 0;
-  const explicitAlive = Boolean(explicitPid && byPid.has(explicitPid));
-  const currentAlive = Boolean(currentPid && byPid.has(currentPid));
+  const explicitAlive = bool(explicitPid && byPid.has(explicitPid));
+  const currentAlive = bool(currentPid && byPid.has(currentPid));
 
-  const alive = Boolean(main) || helperStrong || explicitAlive;
+  const alive = bool(main) || helperStrong || explicitAlive;
   const aliveWeak = alive || helperWeak || currentAlive
     || list.some(p => p.inside || (p.knownName && !p.isNoise));
   let aliveReason = '';
   if (main) aliveReason = describeSignals(main.signals);
-  else if (helperStrong) aliveReason = 'ajudante/anticheat do jogo surgiu após o lançamento';
-  else if (explicitAlive) aliveReason = 'processo lançado pelo launcher ainda rodando';
-  else if (aliveWeak) aliveReason = 'processo da pasta do jogo ainda rodando';
+  else if (helperStrong) aliveReason = 'ajudante/anticheat surgiu no lançamento';
+  else if (explicitAlive) aliveReason = 'processo lançado pelo launcher rodando';
+  else if (aliveWeak) aliveReason = 'processo da pasta do jogo rodando';
 
   const candidateView = p => ({
     pid: p.pid, name: p.name, executablePath: p.executablePath,
@@ -338,7 +323,7 @@ function detectGameProcess(procs, opts = {}) {
       .sort((a, b) => b.score - a.score).slice(0, 5).map(candidateView),
     currentAlive,
     current: currentPid && byPid.has(currentPid) ? candidateView(byPid.get(currentPid)) : null,
-    hasBaseline: Boolean(baseline),
+    hasBaseline: bool(baseline),
     foregroundPid,
   };
 }
@@ -346,7 +331,7 @@ function detectGameProcess(procs, opts = {}) {
 // Reserva sem caminho: `tasklist /fo csv /nh`.
 function parseTasklistCsv(text) {
   const out = [];
-  for (const line of String(text || '').split(/\r?\n/)) {
+  for (const line of str(text).split(/\r?\n/)) {
     const m = line.match(/^"((?:[^"]|"")+?)","(\d+)"/);
     if (m) out.push({ Name: m[1].replace(/""/g, '"'), ProcessId: Number(m[2]), ExecutablePath: '' });
   }
@@ -361,31 +346,24 @@ function parseTasklistCsv(text) {
 function buildProcessListScript({ includeForeground = true } = {}) {
   const lines = [
     "$ErrorActionPreference = 'SilentlyContinue'",
-    '$fgPid = 0',
+    '$f = 0',
   ];
   if (includeForeground) {
     lines.push(
       'try {',
-      "  Add-Type -TypeDefinition @'",
-      'using System;',
-      'using System.Runtime.InteropServices;',
-      'public static class LumeForeground {',
-      '  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
-      '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);',
-      '}',
+      "Add-Type -TypeDefinition @'",
+      'using System;using System.Runtime.InteropServices;',
+      'public static class F{[DllImport[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();'
+      + '[DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);}',
       "'@",
-      '  $hwnd = [LumeForeground]::GetForegroundWindow()',
-      '  if ($hwnd -ne [IntPtr]::Zero) {',
-      '    [uint32]$fg = 0',
-      '    [void][LumeForeground]::GetWindowThreadProcessId($hwnd, [ref]$fg)',
-      '    $fgPid = [int]$fg',
-      '  }',
-      '} catch { $fgPid = 0 }',
+      '$h=[F]::GetForegroundWindow()',
+      'if($h -ne [IntPtr]::Zero){[uint32]$p=0;[void][F]::GetWindowThreadProcessId($h,[ref]$p);$f=[int]$p}',
+      '}catch{$f=0}',
     );
   }
   lines.push(
-    '$procs = @(Get-CimInstance Win32_Process | Select-Object ProcessId,Name,ExecutablePath,ParentProcessId,CreationDate)',
-    '[pscustomobject]@{ foregroundPid = $fgPid; processes = $procs } | ConvertTo-Json -Compress -Depth 4',
+    '$pr = @(gcim Win32_Process | select ProcessId,Name,ExecutablePath,ParentProcessId,CreationDate)',
+    '[pscustomobject]@{foregroundPid=$f;processes=$pr}|ConvertTo-Json -Compress -Depth 4',
     '',
   );
   return lines.join('\r\n');
@@ -403,10 +381,10 @@ function buildProcessListCommand(options = {}) {
 // lixo/vazio. known=false = "não sabemos" (listagem falhou): a sessão
 // NÃO pode encerrar nem virar notfound por isso.
 function parseProcessListOutput(text) {
-  const raw = String(text || '').trim();
+  const raw = strTrim(text);
   if (!raw) return { processes: [], foregroundPid: null, known: false };
   let value;
-  try { value = JSON.parse(raw); } catch { return { processes: [], foregroundPid: null, known: false }; }
+  try { value = jsonParse(raw); } catch { return { processes: [], foregroundPid: null, known: false }; }
   if (Array.isArray(value)) {
     return { processes: value, foregroundPid: null, known: value.length > 0 };
   }
@@ -441,8 +419,8 @@ function parseProcessListOutput(text) {
 // objeto que update() devolve; exceção em callback não mata a sessão
 // (fica em result.callbackError).
 function createSessionController(opts = {}) {
-  const startedAt = Number.isFinite(Number(opts.startedAt)) && opts.startedAt != null
-    ? Number(opts.startedAt) : Date.now();
+  const startedAt = fin(Number(opts.startedAt)) && opts.startedAt != null
+    ? Number(opts.startedAt) : nowMs();
   const notFoundMs = opts.notFoundMs ?? 180000;
   const missMs = opts.missMs ?? 6000;
   const missLimit = opts.missLimit ?? 3;
@@ -488,14 +466,14 @@ function createSessionController(opts = {}) {
     if (!confirmedAt) return null;
     const end = ended ? (endedAt ?? lastSeenAt ?? now)
       : (aliveNow || !known ? now : (lastSeenAt ?? now));
-    return Math.max(0, Math.round((end - startedAt) / 1000));
+    return max(0, round((end - startedAt) / 1000));
   };
   function buildResult(now, extra = {}) {
     const state = ended ? endReason
       : confirmedAt ? 'running' : 'waiting';
     return {
       state,
-      confirmed: Boolean(confirmedAt),
+      confirmed: bool(confirmedAt),
       justConfirmed: false,
       confirmedAt,
       countingSince: countingSince(),
@@ -507,7 +485,7 @@ function createSessionController(opts = {}) {
       mainMissing,
       lastSeenAt,
       lastMainSeenAt,
-      alive: Boolean(extra.alive),
+      alive: bool(extra.alive),
       known: extra.known !== false,
       pidChanged: false,
       previousPid: null,
@@ -521,7 +499,7 @@ function createSessionController(opts = {}) {
       detection: lastDetection,
       ...extra,
       // extra não pode apagar os campos derivados acima:
-      state, confirmed: Boolean(confirmedAt), confirmedAt,
+      state, confirmed: bool(confirmedAt), confirmedAt,
       countingSince: countingSince(), pid: mainPid,
     };
   }
@@ -533,7 +511,7 @@ function createSessionController(opts = {}) {
     if (result.shouldSave) events.push(['save-due', opts.onSave]);
     for (const [type, specific] of events) {
       for (const cb of [opts.onEvent, specific]) {
-        if (typeof cb !== 'function') continue;
+        if (!isFn(cb)) continue;
         try {
           if (cb === opts.onEvent) cb({ type, ...result });
           else cb(result);
@@ -562,7 +540,7 @@ function createSessionController(opts = {}) {
     const arg = typeof input === 'number'
       ? { ...(maybeOpts || {}), now: input, processes: maybeProcs }
       : input;
-    const now = arg.now != null && Number.isFinite(Number(arg.now)) ? Number(arg.now) : Date.now();
+    const now = arg.now != null && fin(Number(arg.now)) ? Number(arg.now) : nowMs();
     const processes = arg.processes ?? arg.procs ?? null;
     const known = arg.known === true ? true
       : arg.known === false || !processes || processes.length === 0 ? false : true;
@@ -571,10 +549,10 @@ function createSessionController(opts = {}) {
     if (!known) {
       // Não sabemos: mantém estado, não conta ausência. Se já confirmado,
       // a gravação incremental continua (o relógio da sessão anda).
-      const shouldSave = Boolean(confirmedAt && now - lastSaveAt >= saveIntervalMs);
+      const shouldSave = bool(confirmedAt && now - lastSaveAt >= saveIntervalMs);
       if (shouldSave) lastSaveAt = now;
       const result = buildResult(now, {
-        known: false, alive: Boolean(confirmedAt), shouldSave,
+        known: false, alive: bool(confirmedAt), shouldSave,
         justConfirmed: pendingConfirmEvent,
       });
       pendingConfirmEvent = false;
@@ -592,7 +570,7 @@ function createSessionController(opts = {}) {
       now,
     });
     lastDetection = detection;
-    const alive = detection.alive || (Boolean(confirmedAt) && detection.aliveWeak);
+    const alive = detection.alive || (bool(confirmedAt) && detection.aliveWeak);
 
     if (!alive) {
       if (!confirmedAt) {
@@ -621,7 +599,7 @@ function createSessionController(opts = {}) {
     // placar caiu): ele ainda é o principal, não é "só ajudante".
     const currentStillMain = !detection.process && mainPid && detection.current
       && !detection.current.isHelper
-      && !NOISE_NAMES.has(String(detection.current.name || '').toLowerCase());
+      && !NOISE_NAMES.has(lower(detection.current.name));
     if (!detection.process && !currentStillMain && lastMainSeenAt
       && mainPid && now - lastMainSeenAt > helperOnlyMs) {
       return finish(now, 'ended', lastMainSeenAt);
@@ -643,7 +621,7 @@ function createSessionController(opts = {}) {
       lastMainSeenAt = now;
     } else {
       // Vivo só por ajudante: principal trocando de PID ou ainda subindo.
-      mainMissing = Boolean(mainPid);
+      mainMissing = bool(mainPid);
     }
     const recaptureFps = pidChanged || mainReturned;
     const shouldSave = justConfirmed || recaptureFps
@@ -659,12 +637,12 @@ function createSessionController(opts = {}) {
   return {
     update,
     finish,
-    snapshot(now = Date.now()) { return buildResult(now, { known: true, alive: Boolean(confirmedAt) && !ended }); },
+    snapshot(now = nowMs()) { return buildResult(now, { known: true, alive: bool(confirmedAt) && !ended }); },
     setBaseline(procsOrPids) {
       baseline = toPidSet(procsOrPids);
-      return Boolean(baseline);
+      return bool(baseline);
     },
-    noteKnownPid(pid, now = Date.now()) {
+    noteKnownPid(pid, now = nowMs()) {
       const n = Number(pid) || null;
       if (!n || ended) return false;
       explicitPid = n;
@@ -674,7 +652,7 @@ function createSessionController(opts = {}) {
       return true;
     },
     get state() { return ended ? endReason : confirmedAt ? 'running' : 'waiting'; },
-    get confirmed() { return Boolean(confirmedAt); },
+    get confirmed() { return bool(confirmedAt); },
     get confirmedAt() { return confirmedAt; },
     get countingSince() { return countingSince(); },
     get pid() { return mainPid; },
@@ -686,25 +664,25 @@ function createSessionController(opts = {}) {
 // Texto de estado p/ overlay/resumo, sem "sem medição" genérico quando
 // já se sabe o que está acontecendo.
 function describeSessionState(result) {
-  if (!result) return 'Nenhum jogo em sessão. Abra um jogo pelo launcher.';
+  if (!result) return 'Nenhum jogo em sessão.';
   const detection = result.detection || {};
   if (result.state === 'notfound') {
-    return 'Não achei o processo do jogo para monitorar (pode ter aberto por outra conta ou fechado antes de aparecer).';
+    return 'Não achei o processo do jogo.';
   }
   if (result.state === 'ended' || result.state === 'replaced') return 'Sessão encerrada.';
   if (result.state === 'waiting') {
     if (detection.helpers && detection.helpers.length) {
-      return 'Launcher/anticheat do jogo detectado. Aguardando o processo principal do jogo aparecer…';
+      return 'Launcher/anticheat detectado. Aguardando o processo…';
     }
     if (detection.candidates && detection.candidates.length) {
-      return 'Aguardando o processo do jogo aparecer… (há processos novos, ainda sem confirmar qual é o jogo)';
+      return 'Aguardando o processo do jogo…';
     }
-    return 'Aguardando o processo do jogo aparecer…';
+    return 'Aguardando o processo aparecer…';
   }
   if (result.mainMissing || !result.pid) {
-    return 'Jogo em sessão (ajudante/anticheat ativo). Aguardando o processo principal para medir FPS…';
+    return 'Jogo em sessão (ajudante/anticheat ativo). Aguardando o processo…';
   }
-  return 'Jogo detectado. Medindo FPS com PresentMon…';
+  return 'Jogo detectado. Medindo FPS…';
 }
 
 module.exports = {
