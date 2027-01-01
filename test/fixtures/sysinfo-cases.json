@@ -1,0 +1,5 @@
+{"pcBom":{"cpu":"AMD Ryzen 5 5600","gpu":"NVIDIA GeForce RTX 3060","ramGB":15.9,"freeGB":200.5,"os":"Microsoft Windows 11 Pro"},
+ "pcFraco":{"cpu":"Intel Core i3-6100","gpu":"NVIDIA GeForce GTX 750","ramGB":4,"freeGB":10,"os":"Microsoft Windows 10 Pro"},
+ "pcDesconhecido":{"cpu":"Processador Xyz 9000","gpu":"Placa Abc 123","ramGB":16,"freeGB":500,"os":"Microsoft Windows 11 Home"},
+ "reqMedio":{"os":"Windows 10 64-bit","cpu":"Intel Core i5-8400 / AMD Ryzen 5 3600","gpu":"NVIDIA GeForce GTX 1060 / AMD Radeon RX 580","ramGB":8,"storageGB":50,"raw":""},
+ "reqVazio":{"os":"","cpu":"","gpu":"","ramGB":null,"storageGB":null,"raw":""}}
