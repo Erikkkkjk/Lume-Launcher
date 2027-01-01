@@ -4,23 +4,22 @@
 // forte (mesma régua da arte). Parsers puros + fetchJson injetado pelo
 // main (fetchJson(url, opts, timeoutMs) -> {ok, status, json}); cache
 // fica no main. Nada inventado: campo ausente vira ''/[]/null.
-const { decodeHtmlEntities, stripHtmlTags, str, strTrim, asArray, errWith, numericAppid, enc, values, steamSearchUrl, steamAppDetailsUrl } = require('./text');
-const { cleanArtSearchName, nameMatchScore, NAME_MATCH_MIN } = require('./art');
+const { decodeHtmlEntities, stripHtmlTags, str, strTrim, asArray, errWith, numericAppid, enc, values, steamSearchUrl, steamAppDetailsUrl, num, txt, isArr, isObj, compactList, squashTrim } = require('./text');
+const { cleanArtSearchName, bestOf } = require('./art');
 const { steamAppData } = require('./games');
 
 // HTML -> texto com quebras de parágrafo/lista preservadas.
-const cleanText = html => decodeHtmlEntities(str(html)
+const cleanText = html => compactList(decodeHtmlEntities(str(html)
   .replace(/<\s*(br|\/p|\/li|\/ul|\/div|\/h\d)\s*\/?>/gi, '\n')
   .replace(/<[^>]*>/g, ' '))
-  .split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
+  .split('\n').map(squashTrim)).join('\n');
 
 // "8 GB" / "512 MB" / "1,5 GB" -> GB (número) ou null.
 function parseGB(text) {
   const m = str(text).match(/(\d+(?:[.,]\d+)?)\s*(GB|MB|TB)\b/i);
   if (!m) return null;
-  const n = Number(m[1].replace(',', '.'));
-  return m[2].toUpperCase() === 'MB' ? n / 1024
-    : m[2].toUpperCase() === 'TB' ? n * 1024 : n;
+  const n = num(m[1].replace(',', '.'));
+  return n * ({ MB: 1 / 1024, GB: 1, TB: 1024 })[m[2].toUpperCase()];
 }
 const REQ_LABELS = [
   ['os', /^(os|so|sistema operacional|operating system)$/i],
@@ -54,18 +53,18 @@ const EMPTY_REQ = () => ({ os: '', cpu: '', gpu: '', ramGB: null, storageGB: nul
 // mostrar o storageGB dos requisitos como referência, sem fingir exato).
 function parseSizeBytes(data) {
   for (const v of [data.sizeBytes, data.size_bytes, data.disk_size, data.install_size]) {
-    if (Number(v) > 0) return Number(v);
+    if (num(v) > 0) return num(v);
   }
   let best = 0;
   for (const depot of values(data.depots || {})) {
     const pub = depot && depot.manifests && depot.manifests.public;
-    const size = Number(pub && (pub.size ?? pub.maxsize));
+    const size = num(pub && (pub.size ?? pub.maxsize));
     if (size > best) best = size; // maior depot, sem somar idiomas/DLC
   }
   return best || null;
 }
-const names = list => (asArray(list))
-  .map(x => strTrim((x && (x.description ?? x)))).filter(Boolean);
+const names = list => compactList(asArray(list)
+  .map(x => strTrim((x && (x.description ?? x)))));
 
 // appdetails (sem filters) -> detalhes p/ a página do jogo, ou null se
 // a Steam não confirmou o appid (success:false / sem data).
@@ -73,10 +72,10 @@ function parseSteamAppDetails(json, appid) {
   const id = strTrim(appid);
   const data = steamAppData(json, id);
   if (!data) return null;
-  const req = (data.pc_requirements && typeof data.pc_requirements === 'object')
+  const req = (isObj(data.pc_requirements))
     ? data.pc_requirements : {};
   return {
-    appid: String(data.steam_appid || id),
+    appid: txt(data.steam_appid || id),
     name: str(data.name),
     shortDescription: stripHtmlTags(data.short_description || ''),
     description: cleanText(data.detailed_description || data.about_the_game || ''),
@@ -85,9 +84,8 @@ function parseSteamAppDetails(json, appid) {
     releaseDate: str((data.release_date && data.release_date.date)),
     genres: names(data.genres),
     categories: names(data.categories),
-    screenshots: (asArray(data.screenshots))
-      .map(s => str((s && (s.path_full || s.path_thumbnail))))
-      .filter(Boolean).slice(0, 12),
+    screenshots: compactList(asArray(data.screenshots)
+      .map(s => str((s && (s.path_full || s.path_thumbnail))))).slice(0, 12),
     header: str(data.header_image),
     background: str(data.background_raw || data.background),
     sizeBytes: parseSizeBytes(data),
@@ -117,29 +115,24 @@ async function fetchGameDetails(game, fetchJson) {
     if (/^\d+$/.test(appid)) {
       const details = await byAppid(appid);
       if (details) return { details, reason: null };
-      if (!name) return fail('A Steam não confirmou detalhes.');
+      if (!name) return fail('Steam não confirmou detalhes.');
     }
-    if (!name) return fail('Sem nome/código da Steam p/ detalhes.');
+    if (!name) return fail('Sem nome/código Steam.');
     const search = await getJson(fetchJson,
       steamSearchUrl(cleanArtSearchName(name)));
-    const items = (search && Array.isArray(search.items)) ? search.items : [];
-    let best = null;
-    for (const it of items) {
-      if (!it || !numericAppid(it.id) || !it.name) continue;
-      if (it.type && it.type !== 'app') continue;
-      const score = nameMatchScore(name, it.name);
-      if (!best || score > best.score) best = { id: String(it.id), score };
-    }
-    if (!best || best.score < NAME_MATCH_MIN) {
-      return fail('Não achei esse jogo na Steam.');
-    }
+    const items = (search && isArr(search.items)) ? search.items : [];
+    const best = bestOf(items, name,
+      it => it && numericAppid(it.id) && it.name
+        && (!it.type || it.type === 'app') ? it.name : '',
+      (it, score) => ({ id: txt(it.id), score }));
+    if (!best) return fail('Não achei na Steam.');
     const details = await byAppid(best.id);
     return details ? { details, reason: null }
-      : fail('A Steam não confirmou detalhes.');
+      : fail('Steam não confirmou detalhes.');
   } catch (e) {
     return fail(e && e.status
-      ? `A Steam respondeu HTTP ${e.status}.`
-      : 'Não consegui buscar detalhes agora.');
+      ? `Steam: HTTP ${e.status}.`
+      : 'Falha ao buscar detalhes.');
   }
 }
 
