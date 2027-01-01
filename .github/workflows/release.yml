@@ -58,5 +58,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          node scripts/build-app.js
-          npx electron-builder --win nsis --x64 --publish always
+          choco install nsis --yes --no-progress
+          npm run dist:win
+          $version = node -p "require('./package.json').version"
+          gh release create "v$version" "Lume-Launcher-Setup.exe" --repo $env:GITHUB_REPOSITORY --title "Lume Launcher v$version" --notes "Conquistas em cards e detalhes de requisitos do PC."
