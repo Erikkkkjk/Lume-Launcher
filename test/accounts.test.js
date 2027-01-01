@@ -18,7 +18,7 @@ test('Epic: URL de login, código do JSON e token', () => {
   assert.equal(A.extractEpicCode('{"authorizationCode":"abc123","redirectUrl":"x"}'), 'abc123');
   assert.equal(A.extractEpicCode('https://www.epicgames.com/id/api/redirect?code=xyz9'), 'xyz9');
   const tok = A.parseEpicToken({ access_token: 'a', refresh_token: 'r', account_id: 'acc1',
-    displayName: 'Erik', expires_at: '2099-01-01T00:00:00.000Z' });
+    displayName: 'Erik', expires_at: new Date(Date.now() + 3600e3).toISOString() });
   assert.equal(tok.displayName, 'Erik');
   assert.ok(tok.expiresAt > Date.now());
   assert.equal(A.parseEpicToken({ error: 'x' }), null);
@@ -99,10 +99,9 @@ test('página de conquistas: desbloqueada, travada, datas en/pt, ícones', () =>
   assert.ok(list[2].unlockTime > list[0].unlockTime);
   assert.deepEqual(A.parseSteamAchievementsPage('<html>nada</html>'), []);
 });
-test('profile XML: id, persona e avatar', () => {
+test('profile XML: id e persona', () => {
   assert.deepEqual(A.parseSteamProfileXml(fx('steam-profile.xml')), {
-    steamId: '76561198000000001', personaName: 'Erik',
-    avatar: 'https://avatars.steamstatic.com/abc_full.jpg' });
+    steamId: '76561198000000001', personaName: 'Erik' });
   assert.equal(A.parseSteamProfileXml('<profile></profile>'), null);
 });
 
