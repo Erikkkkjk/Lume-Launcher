@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const H = require('../src/lib/achievements');
 const fx = n => fs.readFileSync(path.join(__dirname, 'fixtures', n), 'utf8');
+const fxj = n => JSON.parse(fx(n));
 
 test('Goldberg JSON: desbloqueadas, travadas e horário', () => {
   const list = H.parseGoldbergJson(fx('goldberg-achievements.json'));
@@ -321,4 +322,72 @@ test('fetch injetável: Response-like, inglês p/ casar apiName, falha total', a
   const noId = await H.fetchLocalAchievementsWithSchema('', [], fetchFn);
   assert.equal(noId.total, null);
   assert.deepEqual(H.steamAchievementSchemaUrls('abc'), []);
+});
+
+// ---------- v0.5.3: schema global completo (cards sem arquivo local) ----------
+test('schema global: ocultas não colapsam, % global, duplicata sai', () => {
+  const schema = H.parseSteamAchievementSchemaPage(fx('steam-achievements-global.html'));
+  // 5 linhas - 1 duplicata exata = 4, com as 2 ocultas separadas.
+  assert.equal(schema.length, 4);
+  assert.equal(schema[0].name, 'Primeiro Sangue');
+  assert.equal(schema[0].globalPercent, 82.4);
+  assert.equal(schema[0].hidden, false);
+  const hidden = schema.filter(d => d.hidden);
+  assert.equal(hidden.length, 2);
+  assert.ok(hidden.every(d => d.description === '' && d.icon && d.iconGray));
+  assert.match(hidden[0].icon, /^https:\/\//); // data-src protocol-relative
+  assert.equal(schema[3].apiName, 'ACH_NO_DAMAGE');
+  // Sem desbloqueada local nenhuma: cards todos bloqueados, total real.
+  const merged = H.mergeSchemaWithLocal(schema, []);
+  assert.equal(merged.total, 4);
+  assert.equal(merged.unlocked, 0);
+  assert.equal(merged.list.length, 4);
+  assert.ok(merged.list.every(a => !a.achieved && a.iconGray));
+  assert.equal(merged.list.filter(a => a.hidden).length, 2);
+  assert.equal(merged.list[0].globalPercent, 82.4);
+});
+test('schema global por nome casado quando appid falta; match fraco não inventa', async () => {
+  const seen = [];
+  const fetchFn = async url => {
+    seen.push(url);
+    if (url.includes('storesearch')) {
+      return { ok: true, status: 200, json: fxj('steam-storesearch-moonsweepers.json') };
+    }
+    return { ok: true, status: 200, text: fx('steam-achievements-global.html') };
+  };
+  const byName = await H.fetchGlobalAchievementSchema({ name: 'MoonSweepers' }, fetchFn);
+  assert.equal(byName.appid, '1234560');
+  assert.equal(byName.resolvedBy, 'name');
+  assert.equal(byName.matchedName, 'Moon Sweepers');
+  assert.equal(byName.schemaFound, true);
+  assert.equal(byName.total, 4);
+  assert.ok(seen.some(u => u.includes('/stats/1234560/achievements/')));
+  // Cruzamento sem local: página do jogo ganha os cards bloqueados.
+  const res = await H.fetchLocalAchievementsWithSchema(
+    { name: 'MoonSweepers' }, [], fetchFn);
+  assert.equal(res.list.length, 4);
+  assert.equal(res.total, 4);
+  assert.equal(res.unlocked, 0);
+  // Nome sem match forte: nenhum schema de outro jogo.
+  const weak = await H.fetchGlobalAchievementSchema({ name: 'Jogo Que Não Existe XYZ' },
+    async url => url.includes('storesearch')
+      ? { ok: true, status: 200, json: fxj('steam-storesearch-moonsweepers.json') }
+      : { ok: true, status: 200, text: fx('steam-achievements-global.html') });
+  assert.equal(weak.schemaFound, false);
+  assert.equal(weak.appid, '');
+  assert.match(weak.reason, /match forte/);
+  assert.deepEqual(await H.resolveSteamAppIdByName('', fetchFn), null);
+});
+test('schema global: variante JSON embutido com ocultas', () => {
+  const html = '<script>var rgAchievements = ['
+    + '{"name":"ACH_A","displayName":"Primeira","description":"Faça algo",'
+    + '"icon":"https://cdn/a.jpg","hidden":false,"percent":50.5},'
+    + '{"name":"ACH_B","displayName":"Hidden achievement","hidden":true,'
+    + '"icongray":"https://cdn/b_gray.jpg"}];</script>';
+  const schema = H.parseSteamAchievementSchemaPage(html);
+  assert.equal(schema.length, 2);
+  assert.equal(schema[0].apiName, 'ACH_A');
+  assert.equal(schema[0].globalPercent, 50.5);
+  assert.equal(schema[1].hidden, true);
+  assert.match(schema[1].icon, /b\.jpg$/);
 });
