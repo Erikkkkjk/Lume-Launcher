@@ -74,7 +74,7 @@ function walk(dir, base = dir) {
 function minifyJs(code) {
   return esbuild.transformSync(code, {
     loader: 'js', minify: true, charset: 'utf8', target: WEB_TARGET,
-    legalComments: 'none',
+    legalComments: 'none', drop: ['console', 'debugger'],
   }).code.trimEnd();
 }
 function minifyCss(code) {
@@ -111,6 +111,9 @@ function minifyHtml(html) {
   html = html.replace(/<!--[\s\S]*?-->/g, '');
   html = html.replace(/\s+/g, ' ');
   html = html.replace(/> </g, '><').trim();
+  // Atributo de token único sem aspas (válido em HTML; script/style
+  // estão protegidos nos placeholders neste ponto).
+  html = html.replace(/(\s[\w-]+)="([^\s"'=<>`]+)"/g, '$1=$2');
   return html.replace(/\u0000(\d+)\u0000/g, (_, i) => stash[Number(i)]);
 }
 
@@ -130,7 +133,13 @@ const cjsToEsm = {
       let code = fs.readFileSync(args.path, 'utf8');
       code = code.replace(
         /^const\s*\{([^}]*)\}\s*=\s*require\('(\.[^']+)'\);/gm,
-        (m, names, p) => `import {${names}} from '${p}.js';`);
+        (m, names, p) => {
+          // Alias CJS "a: b" vira "a as b" no import ESM.
+          const esm = names.split(',').map(s => s.trim()).filter(Boolean)
+            .map(s => s.replace(/^([A-Za-z_$][\w$]*)\s*:\s*([A-Za-z_$][\w$]*)$/, '$1 as $2'))
+            .join(', ');
+          return `import { ${esm} } from '${p}.js';`;
+        });
       code = code.replace(
         /^const\s+([A-Za-z_$][\w$]*)\s*=\s*require\('(\.[^']+)'\);/gm,
         (m, name, p) => `import * as ${name} from '${p}.js';`);
@@ -148,6 +157,37 @@ const cjsToEsm = {
   },
 };
 
+// Renomeia SÓ propriedades internas auditadas uma a uma: objetos que
+// nunca cruzam IPC p/ o renderer, nunca são gravados no store JSON e
+// nunca vêm de API externa/Electron (detecção de sessão, classificação
+// de FPS/F9, planos de sync, orçamento de varredura, sessão em memória).
+// Prop nova só entra aqui depois de conferir esses três destinos —
+// renomear campo persistido/IPC quebra leitura de dados antigos/tela.
+const MANGLE_PROPS = new RegExp('^('
++ [
+  'aliveWeak|aliveReason|currentAlive|hasBaseline|deterministic|delayMs',
+  'shouldRestart|watcherError|needsElevation|retryable|fatal|excerpt',
+  'helpers|threshold|childGameDirs|isGame|needsReconnect|errorCode',
+  'phase|deferred|complete|batches|batchSize|concurrency',
+  'nextRetryAt|missingIds|attempt|maxRestarts|restartDelayMs|mainMissing',
+  'countingSince|confirmedAt|detection|explicitPid|currentPid|baselinePids',
+  'knownNames|installLocations|graceMs|elapsedMs|processAlive|presentMonFound',
+  'exeExists|spawnError|framesCaptured|silenceMs|maxAttempts|runtimeMs',
+  'sessionActive|dedupeMs|minIntervalMs|windowMs|lastAcceptedAt|lastSource',
+  'lastUpAt|heartbeatMs|parentPid|pollMs|debounceMs|candidates',
+  'shouldRetry|confirmed|exitCode|misses|capturingPid|segments',
+  'kindSources|shouldAttempt|snapshot|finalError|alive|processName',
+  'lastSeenAt|fpsCtl|achUnlockedSession|lastSaveAt|pmRestartTimer|pollTimer',
+  'foundAt|csvPath|presentmon|finishing|recordAttempt|justConfirmed',
+  'truncated|truncateReason|maxCandidates|filesSeen|dirsVisited|symlinksSkipped',
+  'maxFiles|maxDirs|isHelper|helperKind|foreground|rawCount',
+  'malformed|stalled|justEnded|shouldSave|overlayShownOnce|endReason',
+  'isNoise|inside|pathMentions|isNew|deadline|expired',
+  'hasCookie|considerRoot|signalName|registered|lastF9At|lastToggleAt',
+  'lastF9Source|watcherRunning|watcherReady|lastWatcherAt',
+  'frameCount|knownPaths|watcherError|lastResult|achCandidates',
+  'achMtimes|achCheckedAt|controller|snapshot|steamKnownArt|steamDetails',
+].join('|') + ')$');
 async function bundleEntry(rel) {
   const result = await esbuild.build({
     entryPoints: [path.join(srcDir, rel)],
@@ -162,10 +202,12 @@ async function bundleEntry(rel) {
     // O pacote é só p/ Windows: dobrar process.platform remove os
     // branches "não é Windows" do bundle (o fonte segue portátil).
     define: { 'process.platform': '"win32"' },
-    // console.log do processo principal não aparece p/ o usuário (app
+    // console.* do processo principal não aparece p/ o usuário (app
     // gráfico, sem console) e o diagnóstico que importa já vai p/ o log
     // de atualização em arquivo. Fora do pacote; o fonte mantém os logs.
-    pure: ['console.log'],
+    // drop (não só pure) também tira chamada em posição de expressão.
+    drop: ['console', 'debugger'],
+    mangleProps: MANGLE_PROPS,
     // 'original-fs' é módulo interno do Electron (não existe no npm);
     // precisa ficar externo para o require funcionar no app empacotado.
     external: ['electron', 'original-fs'],
@@ -224,6 +266,8 @@ async function bundleRenderer(rel, format) {
     minify: true,
     charset: 'utf8',
     legalComments: 'none',
+    // console do renderer não aparece p/ o usuário (app gráfico).
+    drop: ['console', 'debugger'],
     write: false,
     logLevel: 'silent',
   });
@@ -293,12 +337,11 @@ async function main() {
   record('package.json', fs.statSync(path.join(root, 'package.json')).size,
     writeOut('package.json', slimJson), 'enxuto');
 
-  const notices = path.join(root, 'THIRD-PARTY-NOTICES.md');
-  if (fs.existsSync(notices)) {
-    const raw = fs.readFileSync(notices);
-    record('THIRD-PARTY-NOTICES.md', raw.length,
-      writeOut('THIRD-PARTY-NOTICES.md', raw), 'cópia');
-  }
+  // THIRD-PARTY-NOTICES.md NÃO viaja no asar (orçamento do payload):
+  // a licença do PresentMon já vai como extra-resource em
+  // resources/presentmon/LICENSE.txt e a do Electron acompanha o
+  // executável; o arquivo continua no repositório e o README aponta
+  // onde cada licença está no pacote instalado.
 
   const totalBefore = rows.reduce((s, r) => s + r.before, 0);
   const totalAfter = rows.reduce((s, r) => s + r.after, 0);
