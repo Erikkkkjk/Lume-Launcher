@@ -1,0 +1,9 @@
+{"pages":1,"productCount":2,"products":[
+ {"id":"1207664663","slug":"hades","title":"Hades","productType":"game",
+  "coverVertical":"https://images.gog-statics.com/hadesvertical.jpg",
+  "coverHorizontal":"https://images.gog-statics.com/hadeshorizontal.png",
+  "logo":"https://images.gog-statics.com/hadeslogo.png",
+  "galaxyBackgroundImage":"https://images.gog-statics.com/hadesgalaxy.jpg",
+  "price":{"final":"R$ 24,99","base":"R$ 49,99","discount":"-50%","currency":"BRL"}},
+ {"id":"111","slug":"sem_preco","title":"Sem Preço GOG","productType":"game","coverVertical":""}
+]}
