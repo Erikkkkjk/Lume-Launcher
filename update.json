@@ -1,8 +1,8 @@
 {
-  "version": "0.5.6",
-  "notes": "Loja radar de grátis e promoções acabando com prazo e loja, filtros na Loja, preços de todas as lojas aparecendo, conquistas em aba própria com ícone/nome/descrição reais, fontes Xbox/GOG/EA/Ubisoft/Battle.net visíveis nas configurações e carregamento mais rápido. Pacote em partes (a v0.5.5 já entende).",
+  "version": "0.5.7",
+  "notes": "Login nas demais lojas (Xbox, GOG, EA, Ubisoft, Battle.net) pela pagina oficial; radar so de PC; capas carregando com reserva completa; precos de todas as lojas com estado honesto; conquistas com margem, Mostrar todas e rolagem preservada; icone/nome/descricao reais via sessao Steam e pagina nova; FPS honesto sem travadinha/dica falsa. Pacote em partes.",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "848f71e6782002a25b99b53c2336a4703986a184d7c3e4d8f07e4d1b3a8c33f0",
+  "sha256": "4ec20bf51cb3afbe528f9f99244d234f85adedbe99c0a632fe4af6aa70d90e95",
   "encoding": "brotli",
   "parts": 2,
   "minVersion": "0.4.1"
