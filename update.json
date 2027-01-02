@@ -1,8 +1,8 @@
 {
-  "version": "0.5.4",
-  "notes": "Página do jogo e Loja com margem e rolagem de volta; Permitir medição não fecha mais o launcher (ajudante separado pede o UAC e mede a sessão); capas, nomes, detalhes e conquistas em cache no disco, abertura instantânea; excluir jogo de qualquer fonte (ex.: Wallpaper Engine) com restaurar nas Configurações; otimização geral e pacote de atualização menor.",
+  "version": "0.5.5",
+  "notes": "Início com casinha e só 5 recentes; conquistas também na Loja e com ícones/descrição reais (Atualizar força busca nova); preços em lojas de keys (Nuuvem, Instant Gaming, Green Man Gaming, GamersGate); jogos instalados de Xbox, GOG, EA App, Ubisoft Connect e Battle.net detectados; requisitos completos e Roda no seu PC comparando sistema, placa de vídeo, espaço e DirectX; Continuar jogando sem corte e estrela afastada do Jogar.",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "f2767e6c8da3962f3dddd7bebcb759615d26c89498c26ece229ec6f21c121781",
-  "encoding": "gzip",
+  "sha256": "fac5f9cbf36334a2c8a210d49fd0cf9882298fb9931229e9d536013eb7d0e194",
+  "encoding": "brotli",
   "minVersion": "0.4.1"
 }
