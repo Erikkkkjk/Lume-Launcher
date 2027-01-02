@@ -29,21 +29,14 @@ if (!fs.existsSync(path.join(payloadDir, 'Lume Launcher.exe'))) {
 
 function findMakensis() {
   if (process.env.MAKENSIS) return process.env.MAKENSIS;
-  for (const base of [process.env['ProgramFiles(x86)'], process.env.ProgramFiles]) {
-    if (!base) continue;
-    const candidate = path.join(base, 'NSIS', 'makensis.exe');
-    if (fs.existsSync(candidate)) return candidate;
-  }
   const cacheBase = path.join(root, '.cache', 'electron-builder');
   try {
     for (const entry of fs.readdirSync(cacheBase)) {
       if (!entry.startsWith('nsis-')) continue;
       const dir = path.join(cacheBase, entry);
       for (const sub of fs.readdirSync(dir)) {
-        for (const [folder, exe] of [['linux', 'makensis'], ['Bin', 'makensis.exe']]) {
-          const candidate = path.join(dir, sub, folder, exe);
-          if (fs.existsSync(candidate)) return candidate;
-        }
+        const candidate = path.join(dir, sub, 'linux', 'makensis');
+        if (fs.existsSync(candidate)) return candidate;
       }
     }
   } catch {}
@@ -55,11 +48,8 @@ console.log(`Compilando instalador v${pkg.version} com ${makensis} …`);
 // NSISDIR: o makensis do cache do electron-builder guarda Stubs/Include/
 // Contrib um nível acima do binário linux/; sem isso ele procura em
 // /usr e falha ("reading stub /usr/Stubs/...").
-const nsisParent = path.dirname(makensis);
 const nsisDir = makensis.includes(path.sep)
-  ? (path.basename(nsisParent).toLowerCase() === 'bin' ? path.dirname(nsisParent)
-    : path.basename(nsisParent).toLowerCase() === 'nsis' ? nsisParent
-      : path.resolve(nsisParent, '..'))
+  ? path.resolve(path.dirname(makensis), '..')
   : null;
 const result = spawnSync(makensis, [
   `-DPAYLOAD_DIR=${payloadDir}`,
