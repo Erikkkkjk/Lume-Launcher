@@ -155,10 +155,11 @@ function validateManifest(raw) {
   // encoding: 'gzip' = pacote é gzip do asar em base64 (v0.3.3+);
   // ausente/'raw' = base64 do asar cru (formato antigo). Qualquer
   // outro valor é manifesto quebrado — nunca chutar o formato.
-  if (raw.encoding != null && raw.encoding !== 'gzip' && raw.encoding !== 'raw') {
+  if (raw.encoding != null && !['gzip', 'raw', 'brotli'].includes(raw.encoding)) {
     throw new Error('manifesto com encoding desconhecido');
   }
-  const encoding = raw.encoding === 'gzip' ? 'gzip' : 'raw';
+  const encoding = ['gzip', 'brotli'].includes(raw.encoding)
+    ? raw.encoding : 'raw';
   return {
     version,
     notes: isStr(raw.notes) ? raw.notes.slice(0, 500) : '',
@@ -235,9 +236,11 @@ async function collectManifests(mirrors, fetchText) {
 // descarta este espelho e tenta o próximo, nunca aplica.
 function decodePackage(text, manifest) {
   let buf = Buffer.from(str(text).replace(/\s+/g, ''), 'base64');
-  if (manifest.encoding === 'gzip') {
-    try { buf = zlib.gunzipSync(buf); }
-    catch { throw updateError('pacote inválido', 'pacote gzip ilegível'); }
+  if (manifest.encoding === 'gzip' || manifest.encoding === 'brotli') {
+    try {
+      buf = manifest.encoding === 'brotli'
+        ? zlib.brotliDecompressSync(buf) : zlib.gunzipSync(buf);
+    } catch { throw updateError('pacote inválido', 'pacote ilegível'); }
   }
   if (!buf.length) throw updateError('pacote inválido', 'pacote vazio');
   if (!verifySha256(buf, manifest.sha256)) {
