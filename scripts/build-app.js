@@ -39,6 +39,7 @@
 const fs = require('fs');
 const path = require('path');
 const esbuild = require('esbuild');
+const zlib = require('zlib');
 
 const root = path.join(__dirname, '..');
 const srcDir = path.join(root, 'src');
@@ -78,6 +79,14 @@ function minifyJs(code) {
   }).code.trimEnd();
 }
 function minifyCss(code) {
+  // Trava v0.5.4: chave sobrando no CSS faz o Chromium descartar a
+  // regra seguinte inteira em silêncio (foi o bug da página do jogo
+  // sem margem/rolagem na v0.5.3) e o esbuild não acusa. Falha aqui.
+  const clean = code.replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/"[^"]*"/g, '""').replace(/'[^']*'/g, "''");
+  if (clean.split('{').length !== clean.split('}').length) {
+    throw new Error('styles.css com chaves desbalanceadas');
+  }
   const css = esbuild.transformSync(code, {
     loader: 'css', minify: true, charset: 'utf8', target: WEB_TARGET,
     legalComments: 'none',
@@ -198,6 +207,8 @@ const MANGLE_PROPS = new RegExp('^('
   'summary|library|collectDepth|progressEvery|currentRoot',
   'hydraFolders|userFolders|includeHydraLibrary|includeHydraFolders',
   'hydraLibraryDirs|seenExe',
+  // v0.5.4: captura elevada em memória (nunca IPC/store/API).
+  'pmTailTimer|pmElevatedPid|executablePath|nameKey|foregroundPid|processes|signals|score',
 ].join('|') + ')$');
 async function bundleEntry(rel) {
   const result = await esbuild.build({
@@ -231,6 +242,32 @@ async function bundleEntry(rel) {
     .map(p => path.relative(srcDir, path.resolve(root, p)));
   const before = inputs.reduce(
     (sum, p) => sum + fs.statSync(path.join(srcDir, p)).size, 0);
+  if (rel === 'main.js') {
+    // v0.5.4: o bundle do main viaja em brotli dentro do asar e um
+    // bootstrap mínimo descompacta e compila em memória. O payload
+    // de atualização continua gzip+b64 (o atualizador da v0.5.3 não
+    // conhece brotli), mas o conteúdo já comprimido em brotli faz o
+    // gzip final ~9 KB menor — é o que faz cache de capas + grade
+    // em lotes + elevação caberem no limite de envio sem cortar
+    // pedido. Fonte legível segue em src/; __dirname/__filename do
+    // bundle apontam p/ src/main.js como antes.
+    const packed = zlib.brotliCompressSync(Buffer.from(code), {
+      params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 } });
+    const bootstrap = [
+      "const fs=require('fs'),path=require('path'),zlib=require('zlib'),",
+      "Module=require('module');",
+      "const code=zlib.brotliDecompressSync(",
+      "fs.readFileSync(path.join(__dirname,'main.br'))).toString('utf8');",
+      "const m=new Module(__filename,module);m.filename=__filename;",
+      "m.paths=Module._nodeModulePaths(__dirname);",
+      "m._compile(code,__filename);",
+    ].join('');
+    const after = writeOut(path.join('src', rel), bootstrap)
+      + writeOut(path.join('src', 'main.br'), packed);
+    record(`src/${rel} (+${inputs.length - 1} lib, brotli)`,
+      before, after, 'bundle+br');
+    return new Set(inputs);
+  }
   const after = writeOut(path.join('src', rel), code);
   record(`src/${rel} (+${inputs.length - 1} lib)`, before, after, 'bundle');
   return new Set(inputs);
