@@ -1,8 +1,8 @@
 {
-  "version": "0.5.3",
-  "notes": "Loja como aba com recomendados, promoções com a loja de cada oferta e preço nas diferentes lojas; horas das lojas separadas; Roda no seu PC e requisitos refeitos; conquistas com cards de verdade, só na página do jogo; overlay F9 detalhado opcional com consumo de CPU, GPU, RAM e VRAM.",
+  "version": "0.5.4",
+  "notes": "Página do jogo e Loja com margem e rolagem de volta; Permitir medição não fecha mais o launcher (ajudante separado pede o UAC e mede a sessão); capas, nomes, detalhes e conquistas em cache no disco, abertura instantânea; excluir jogo de qualquer fonte (ex.: Wallpaper Engine) com restaurar nas Configurações; otimização geral e pacote de atualização menor.",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "dd2a2d3563b60b508b55e742a568de255b33622d8426840df4563794c4cb5f11",
+  "sha256": "f2767e6c8da3962f3dddd7bebcb759615d26c89498c26ece229ec6f21c121781",
   "encoding": "gzip",
   "minVersion": "0.4.1"
 }
