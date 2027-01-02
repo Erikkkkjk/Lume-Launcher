@@ -1,8 +1,9 @@
 {
-  "version": "0.5.5",
-  "notes": "Início com casinha e só 5 recentes; conquistas também na Loja e com ícones/descrição reais (Atualizar força busca nova); preços em lojas de keys (Nuuvem, Instant Gaming, Green Man Gaming, GamersGate); jogos instalados de Xbox, GOG, EA App, Ubisoft Connect e Battle.net detectados; requisitos completos e Roda no seu PC comparando sistema, placa de vídeo, espaço e DirectX; Continuar jogando sem corte e estrela afastada do Jogar.",
+  "version": "0.5.6",
+  "notes": "Loja radar de grátis e promoções acabando com prazo e loja, filtros na Loja, preços de todas as lojas aparecendo, conquistas em aba própria com ícone/nome/descrição reais, fontes Xbox/GOG/EA/Ubisoft/Battle.net visíveis nas configurações e carregamento mais rápido. Pacote em partes (a v0.5.5 já entende).",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "fac5f9cbf36334a2c8a210d49fd0cf9882298fb9931229e9d536013eb7d0e194",
+  "sha256": "848f71e6782002a25b99b53c2336a4703986a184d7c3e4d8f07e4d1b3a8c33f0",
   "encoding": "brotli",
+  "parts": 2,
   "minVersion": "0.4.1"
 }
