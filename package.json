@@ -1,6 +1,6 @@
 {
   "name": "lume-game-launcher",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "description": "Launcher global de jogos para Windows (Steam, Epic e manual) estilo PS5",
   "main": "src/main.js",
   "author": "Lume",
