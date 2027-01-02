@@ -445,7 +445,7 @@ function render() {
   if (gamePageId && !pageGame) gamePageId = null;
   document.body.dataset.tab = pageGame ? 'game' : tab;
   $('f').hidden = !pageGame;
-  const tail = () => { renderAccounts(); renderGameFolders(); };
+  const tail = () => { renderAccounts(); renderGameFolders(); renderExcluded(); };
   if (pageGame) {
     setBackground(pageGame);
     hide('ca', 'ao', 'aI', 'ay');
@@ -606,10 +606,42 @@ function gridCardHtml(g) {
   const acc = fmtMinutes(g.accountPlaytimeMinutes), dlcs = dlcList(g).length;
   return `<article ${cardAttrs(g, 'A')}><div class=m>${artHtml(g)}${cardBadges(g)}</div><div class=ad><div class=i>${nameHtml(g)}</div><div class=dB>${sourceName(g.source)} · ${isInstalled(g) ? fmtHours(g.playtimeSeconds) : 'não instalado'}${acc ? ` · ${acc} na conta` : ''}${dlcs ? ` · +${dlcs} DLC${dlcs > 1 ? 's' : ''}` : ''}</div></div></article>`;
 }
+// Grade em lotes (v0.5.4): 166+ cards de uma vez travavam a abertura
+// da Biblioteca. Renderiza 60 e a sentinela puxa o próximo lote ao
+// rolar; seleção por teclado além do lote força render até ela.
+let gridList = [], gridShown = 0;
+const GRID_BATCH = 60;
+const gridObserver = new IntersectionObserver(entries => {
+  if (entries.some(e => e.isIntersecting)) growGrid();
+}, { root: null, rootMargin: '600px' });
+function growGrid(upTo = 0) {
+  const target = Math.min(gridList.length,
+    Math.max(gridShown + GRID_BATCH, upTo));
+  if (target <= gridShown) return;
+  const sentinel = $('gs');
+  const html = gridList.slice(gridShown, target).map(gridCardHtml).join('');
+  if (sentinel) sentinel.insertAdjacentHTML('beforebegin', html);
+  else $('k').insertAdjacentHTML('beforeend', html);
+  gridShown = target;
+  const next = $('gs');
+  if (next) {
+    next.hidden = gridShown >= gridList.length;
+    if (!next.hidden) gridObserver.observe(next);
+  }
+  paintSelection($('k'));
+}
 function renderGrid(list, rebuild) {
   if (rebuild) {
-    $('k').innerHTML = list.length ? list.map(gridCardHtml).join('')
+    gridList = list;
+    gridShown = 0;
+    $('k').innerHTML = list.length
+      ? '<div id=gs aria-hidden=true></div>'
       : `<p class=N>${tab === 'favorite' ? 'Sem favoritos. Aperte F p/ favoritar.' : 'Nada com esse filtro.'}</p>`;
+    if (list.length) growGrid();
+  } else {
+    gridList = list;
+    const idx = list.findIndex(g => g.id === selectedId);
+    if (idx >= gridShown) growGrid(idx + 1);
   }
   paintSelection($('k'));
   renderContinue();
@@ -663,30 +695,25 @@ const moneyText = (v, cur) => v == null ? '' : v === 0 ? 'Grátis'
   : `${!cur || cur === 'BRL' ? 'R$' : cur} ${Number(v).toFixed(2).replace('.', ',')}`;
 // Preço da busca ({final,initial,formatted}) ou plano da vitrine/página
 // ({price,originalPrice}) -> forma única da tela.
-function normPrice(p, r = {}) {
-  const o = p && typeof p === 'object' ? p : { price: p };
-  const cur = o.currency || r.currency || 'BRL';
-  const pn = o.final ?? o.priceNum ?? (typeof o.price === 'number' ? o.price : null);
-  const on = o.initial ?? o.originalPrice ?? r.originalPrice ?? null;
-  let off = Math.round(o.discountPercent ?? o.discount ?? r.discountPercent ?? 0);
-  if (!off && pn != null && on > pn && on > 0) off = Math.round((1 - pn / on) * 100);
-  const price = o.formatted || (typeof o.price === 'string' ? o.price : moneyText(pn, cur));
-  const orig = o.original || moneyText(on, cur);
-  const store = o.store || o.source || r.store || r.source || '';
-  if (!price && !store) return null;
-  return { store, price, original: off > 0 && orig !== price ? orig : '',
-    discount: off > 0 ? off : 0, url: o.url || r.url || '', priceNum: pn };
+function normPrice(o) {
+  if (!o || (o.price == null && !o.store)) return null;
+  const off = o.discountPercent || 0;
+  const price = moneyText(o.price, o.currency);
+  const orig = moneyText(o.originalPrice, o.currency);
+  return { store: o.store || '', price,
+    original: off > 0 && orig !== price ? orig : '',
+    discount: off, url: o.url || '', priceNum: o.price ?? null };
 }
 function normStoreItem(r) {
   if (isRawNumericName(r.name)) return null;
-  let prices = (r.storePrices || []).map(x => normPrice(x, r)).filter(Boolean);
+  let prices = (r.storePrices || []).map(normPrice).filter(Boolean);
   if (!prices.length) {
-    const p = normPrice(r.price, r);
+    const p = normPrice(r);
     if (p) prices = [p];
   }
   prices.sort((a, b) => (a.priceNum ?? 1e18) - (b.priceNum ?? 1e18));
-  return { ...r, _raw: r, source: r.source || '',
-    cover: r.cover || r.icon || '', hero: r.banner || r.hero || r.header || '',
+  return { ...r, source: r.source || '',
+    cover: r.cover || r.icon || '', hero: r.banner || r.hero || '',
     header: r.header || r.banner || '', genres: asList(r.genres),
     description: r.description || '', prices, price: prices[0] || null,
     discount: Math.max(0, ...prices.map(p => p.discount)) };
@@ -843,7 +870,7 @@ async function searchStore(q) {
 async function markOwnedAction(r, openAfter = false) {
   setStore({ busyId: r.id });
   try {
-    const res = await api.markOwned(r._raw);
+    const res = await api.markOwned(r);
     if (res.error) throw new Error(res.error);
     await syncState(res);
     const gid = res.gameId || r.gameId ||
@@ -889,6 +916,10 @@ async function fetchDetailsOnOpen(id) {
     const res = await api.fetchGameDetails(id);
     detailsCache[id] = res.error && !res.details && !res.evaluation
       ? { error: res.error } : { data: res, error: res.error || '' };
+    // Veio do cache vencido: mostra já e busca o fresco uma vez.
+    if (res.refreshing) setTimeout(() => {
+      delete detailsCache[id]; fetchDetailsOnOpen(id);
+    }, 2500);
   } catch (e) {
     detailsCache[id] = { error: e.message || naoFoi('buscar os detalhes', ' agora') };
   }
@@ -1046,13 +1077,51 @@ async function requestFpsElevation(btn) {
   try {
     const res = await api.requestFpsElevation();
     if (res.error) throw new Error(res.error);
-    await adopt(res, 'Permissão concedida.');
+    await adopt(res, res.message || 'Permissão concedida.');
+    if (!res.ok && btn.isConnected) {
+      btn.disabled = false; btn.textContent = 'Permitir medição';
+    }
   } catch (e) {
     fail(e, 'pedir a permissão', ' agora');
     if (btn.isConnected) { btn.disabled = false; btn.textContent = 'Permitir medição'; }
   }
 }
 const toggleFav = async id => adopt(await api.toggleFavorite(id));
+function excludeGame(g) {
+  closeContextMenu();
+  openConfirm({
+    title: `Excluir “${displayName(g)}” da biblioteca?`,
+    text: 'Some da biblioteca e dos Recentes e não volta sozinho, '
+      + 'nem abrindo o jogo por fora. Dá p/ restaurar nas Configurações.',
+    okLabel: 'Excluir', danger: true, game: g,
+    onOk: async () => {
+      const res = await api.excludeGame(g.id);
+      selectedId = null; selectionExplicit = false; lastDataKey = '';
+      selectionByTab = {};
+      await adopt(res, 'Jogo excluído. Restaure nas Configurações.');
+    },
+  });
+}
+let lastExcludedKey = '';
+function renderExcluded() {
+  const el = $('ex');
+  if (!el) return;
+  const list = state.excludedGames || [];
+  const key = str(list);
+  if (key === lastExcludedKey && el.innerHTML) return;
+  lastExcludedKey = key;
+  el.innerHTML = list.length
+    ? list.map(x => `<div class=bS><span>${esc(x.name || x.id)}`
+      + ` <span class=N>${esc(sourceName(x.source))}</span></span>`
+      + `<button data-x="${esc(x.id)}">Restaurar</button></div>`).join('')
+    : '<p class=N>Nenhum jogo excluído.</p>';
+  qa('[data-x]', el).forEach(b => {
+    b.onclick = async () => {
+      await adopt(await api.restoreExcluded(b.dataset.x),
+        'Jogo restaurado.');
+    };
+  });
+}
 async function setCover(id) {
   const res = await api.setCover(id);
   if (res.canceled) return;
@@ -1081,6 +1150,8 @@ function select(id, scroll) {
   selectedId = id; selectionExplicit = true; selectionByTab[tab] = id;
   render();
   if (scroll && tab !== 'recent') {
+    const idx = gridList.findIndex(g => g.id === id);
+    if (idx >= gridShown) growGrid(idx + 1);
     // Nos Recentes quem traz o selecionado p/ a área visível é a âncora
     // de paintSelection (scrollIntoView brigaria com a animação).
     const el = q(`[data-id="${CSS.escape(id)}"]`);
@@ -1480,7 +1551,7 @@ wire({ cT: rescanLibrary, cb: addGameFolder, ba: addGameFolder,
   dz: async () => adopt(await api.addManual()) });
 click('bs', async () => {
   $('T').hidden = false;
-  renderSettings(true); renderAccounts(); renderGameFolders();
+  renderSettings(true); renderAccounts(); renderGameFolders(); renderExcluded();
   await refresh().catch(() => {}); // contas fresquinhas
 });
 click('bv', () => $('T').hidden = true);
@@ -1602,6 +1673,7 @@ function openContextMenu(id, x, y) {
     + ctxBtn('fav', g.favorite ? 'starFill' : 'star', g.favorite ? 'Desfavoritar' : 'Favoritar')
     + ctxBtn('ach', 'trophy', 'Atualizar')
     + ctxBtn('cover', 'image', 'Trocar capa')
+    + ctxBtn('exclude', 'x', 'Excluir da biblioteca')
     + (removable(g) ? ctxBtn('remove', 'trash', 'Remover') : '');
   menu.hidden = false;
   // Posiciona sem sair da tela (vira p/ esquerda/cima perto das bordas).
@@ -1612,7 +1684,8 @@ function openContextMenu(id, x, y) {
     closeContextMenu();
     ({ play: () => primaryAction(id), page: () => openGamePage(id),
        fav: () => toggleFav(id), ach: () => fetchAchievements(id, b),
-       cover: () => setCover(id), remove: () => removeGame(g) })[b.dataset.m]();
+       cover: () => setCover(id), exclude: () => excludeGame(g),
+       remove: () => removeGame(g) })[b.dataset.m]();
   });
   q('button', menu).focus();
 }
@@ -1686,10 +1759,10 @@ function renderGamePage(g) {
                : `<h1 class=cA>${nameHtml(g)}</h1>`}${badgesHtml(g, running)}${desc ? `<p class=dx>${esc(desc)}</p>` : ''}<div class=bV>${g.storeOnly
             ? `<button class="o bE" id=bQ ${store.busyId ? 'disabled' : ''}>${store.busyId ? 'Marcando…' : 'Marcar adquirido'}</button>`
             : `<button class="o bE" id=bQ>${primaryLabel(g)}</button><button id=cZ>${favLabel(g)}</button>${(g.owned || g.source === 'manual' || g.source === 'scan') && !needsPath(g)
-            ? ghostBtn('gpPathBtn', `${ico('folder')}${gamePath(g) ? 'Alterar caminho' : 'Informar caminho'}`) : ''}${ghostBtn('gpCoverBtn', 'Trocar capa')}${removable(g) ? ghostBtn('gpRemoveBtn', 'Remover') : ''}`}</div></div><div class=aB aria-hidden=true>${artHtml(g)}</div></section><section class="av bq">${accHours ? statHtml(accHours, `na conta ${sourceName(g.source)}`) : ''}${storeHoursStat(g)}${g.storeOnly ? '' : statHtml(fmtHours(g.playtimeSeconds), 'pelo launcher')}${lastSessionStatHtml(g)}${statHtml(achStatHtml(g), 'conquistas')}${lastPlayed ? statHtml(lastPlayed, 'última vez') : ''}</section><div class=cd><div class=cV>${detailsHtml(g)}${boxHtml('', `<div class=aF><h3>Conquistas</h3>${d && !d.knownZero ? `<span class=al>${achCountText(d)}${d.total ? ` · ${Math.round(d.unlocked / d.total * 100)}%` : ''}</span>` : ''}</div>${achievementsHtml(g, 'db', { full: true })}`)}</div><div class=cW>${storePricesHtml(g)}${detailsMetaHtml(g)}${g.storeOnly ? '' : fpsPermHtml()}${sessionSectionHtml(g)}${dlcHtml(g)}</div></div>`;
+            ? ghostBtn('gpPathBtn', `${ico('folder')}${gamePath(g) ? 'Alterar caminho' : 'Informar caminho'}`) : ''}`}${g.storeOnly ? '' : ghostBtn('gpCoverBtn', 'Trocar capa') + ghostBtn('gpExcludeBtn', 'Excluir') + (removable(g) ? ghostBtn('gpRemoveBtn', 'Remover') : '')}</div></div><div class=aB aria-hidden=true>${artHtml(g)}</div></section><section class="av bq">${accHours ? statHtml(accHours, `na conta ${sourceName(g.source)}`) : ''}${storeHoursStat(g)}${g.storeOnly ? '' : statHtml(fmtHours(g.playtimeSeconds), 'pelo launcher')}${lastSessionStatHtml(g)}${statHtml(achStatHtml(g), 'conquistas')}${lastPlayed ? statHtml(lastPlayed, 'última vez') : ''}</section><div class=cd><div class=cV>${detailsHtml(g)}${boxHtml('', `<div class=aF><h3>Conquistas</h3>${d && !d.knownZero ? `<span class=al>${achCountText(d)}${d.total ? ` · ${Math.round(d.unlocked / d.total * 100)}%` : ''}</span>` : ''}</div>${achievementsHtml(g, 'db', { full: true })}`)}</div><div class=cW>${storePricesHtml(g)}${detailsMetaHtml(g)}${g.storeOnly ? '' : fpsPermHtml()}${sessionSectionHtml(g)}${dlcHtml(g)}</div></div>`;
   wire({ cU: closeGamePage, bQ: () => primaryAction(g.id),
     cZ: () => toggleFav(g.id), gpCoverBtn: () => setCover(g.id),
-    gpRemoveBtn: () => removeGame(g),
+    gpRemoveBtn: () => removeGame(g), gpExcludeBtn: () => excludeGame(g),
     db: e => fetchAchievements(g.id, e.currentTarget),
     gpPathBtn: () => setGamePathAction(g.id),
     bP: () => { delete detailsCache[g.id]; fetchDetailsOnOpen(g.id); } });
