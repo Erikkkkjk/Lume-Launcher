@@ -1,8 +1,8 @@
 {
-  "version": "0.5.2",
-  "notes": "Atualizador consertado; Loja estilo GOG Galaxy com pesquisa na Steam, Epic e GOG, promoções com preço da loja, marcar como adquirido e informar o caminho do jogo; página do jogo estilo Steam com detalhes, imagens, tamanho, requisitos e avaliação de se roda no seu PC; conquistas com progresso, conjuntos, cards, filtros e busca; detecção de jogos abertos fora do launcher com horas e overlay F9.",
+  "version": "0.5.3",
+  "notes": "Loja como aba com recomendados, promoções com a loja de cada oferta e preço nas diferentes lojas; horas das lojas separadas; Roda no seu PC e requisitos refeitos; conquistas com cards de verdade, só na página do jogo; overlay F9 detalhado opcional com consumo de CPU, GPU, RAM e VRAM.",
   "asarUrl": "https://raw.githubusercontent.com/Erikkkkjk/Lume-Launcher/main/updates/app.asar.b64",
-  "sha256": "a89ccf4600e304e6c639c8a3f94568246666739aa135dc0aaa7c9efb35a04de8",
+  "sha256": "dd2a2d3563b60b508b55e742a568de255b33622d8426840df4563794c4cb5f11",
   "encoding": "gzip",
   "minVersion": "0.4.1"
 }
