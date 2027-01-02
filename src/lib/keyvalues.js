@@ -1,4 +1,5 @@
 // Parser mínimo de Valve KeyValues (libraryfolders.vdf / appmanifest_*.acf)
+const { str } = require('./text');
 function tokenize(text) {
   const tokens = []; let i = 0;
   while (i < text.length) {
@@ -20,7 +21,7 @@ function tokenize(text) {
   return tokens;
 }
 function parseKeyValues(text) {
-  const tokens = tokenize(String(text || '')); let pos = 0;
+  const tokens = tokenize(str(text)); let pos = 0;
   function parseBlock() {
     const obj = {};
     while (pos < tokens.length) {
