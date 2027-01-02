@@ -3,7 +3,7 @@
 // dados: sem linhas válidas, retorna null e a UI mostra o MOTIVO exato
 // (classifyPresentMonError), nunca um "sem medição" genérico nem um FPS
 // plausível.
-const { str, nowMs, min, max, round, floor, fin, num, txt, squash } = require('./text');
+const { str, nowMs, min, max, round, floor, fin, num, txt, squash, bool } = require('./text');
 function splitCsvLine(line) {
   const out = []; let cur = ''; let quoted = false;
   for (let i = 0; i < line.length; i++) {
@@ -380,7 +380,74 @@ function createFpsCaptureController({ maxRestarts = 10, restartDelayMs = 3000 } 
   };
 }
 
+// ---------- elevação sem fechar o launcher (v0.5.4) ----------
+// Bug real: o botão fechava o launcher e relançava elevado; UAC
+// cancelado/falho = launcher fechado e nada permitido. Agora quem
+// eleva é um ajudante filho: um PowerShell comum pede UAC p/ um
+// PowerShell elevado que (1) põe o usuário no grupo "Performance Log
+// Users" (SID S-1-5-32-559, vale após sair/entrar no Windows) e
+// (2) se há jogo em sessão, já sobe o PresentMon elevado gravando o
+// CSV num arquivo que o launcher (sem admin) só lê. O launcher nunca
+// fecha; recusar o UAC vira mensagem e tudo segue como estava.
+const psQuote = s => `'${txt(s).replace(/'/g, "''")}'`;
+function buildElevatedCaptureCommand({ exe, pid, outputFile, markerFile, userName } = {}) {
+  if (!exe || !outputFile || !markerFile) return null;
+  const n = num(pid);
+  const pmArgs = Number.isInteger(n) && n > 0
+    ? `--process_id ${n} --output_file ${psQuote(outputFile)}`
+      + ' --terminate_on_proc_exit --no_console_stats'
+    : '';
+  // Script elevado: grava o marcador SEMPRE (ok ou erro), p/ o main
+  // saber o resultado sem depender de stdout de processo elevado.
+  const elevated = [
+    `$r=@{ok=$true;group='';pmPid=0;error=''}`,
+    `try{$g=Get-LocalGroup -SID 'S-1-5-32-559' -ea Stop;`
+      + `Add-LocalGroupMember -Group $g -Member ${psQuote(userName || '$env:USERNAME')} -ea Stop;$r.group='added'}`
+      + `catch{if($_.Exception.Message -match 'already|já|membro'){$r.group='already'}else{$r.group='failed'}}`,
+    pmArgs
+      ? `try{$p=Start-Process ${psQuote(exe)} -ArgumentList ${psQuote(pmArgs)}`
+        + ` -WindowStyle Hidden -PassThru -ea Stop;$r.pmPid=$p.Id}`
+        + `catch{$r.ok=$false;$r.error=$_.Exception.Message}`
+      : '',
+    `$r|ConvertTo-Json|Set-Content -LiteralPath ${psQuote(markerFile)} -Encoding UTF8`,
+  ].filter(Boolean).join(';');
+  const encoded = Buffer.from(elevated, 'utf16le').toString('base64');
+  // Wrapper comum: Start-Process -Verb RunAs lança exceção se o UAC
+  // for recusado — aí grava o marcador de recusa e sai com código 3.
+  const wrapper = `try{Start-Process powershell.exe -Verb RunAs -Wait -WindowStyle Hidden`
+    + ` -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','${encoded}' -ea Stop}`
+    + `catch{@{ok=$false;denied=$true;error=$_.Exception.Message}|ConvertTo-Json`
+    + `|Set-Content -LiteralPath ${psQuote(markerFile)} -Encoding UTF8;exit 3}`;
+  return { file: 'powershell.exe',
+    args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-Command', wrapper] };
+}
+// Marcador do ajudante -> decisão p/ UI. Sem marcador = desconhecido
+// (nunca "permitido" por chute).
+function parseElevationMarker(text) {
+  let data = null;
+  try { data = JSON.parse(str(text).replace(/^﻿/, '')); } catch {}
+  if (!data || typeof data !== 'object') {
+    return { ok: false, denied: false, group: '', pmPid: 0,
+      message: 'Não deu p/ confirmar a permissão. Tente de novo.' };
+  }
+  if (data.denied || data.ok === false) {
+    return { ok: false, denied: bool(data.denied), group: data.group || '',
+      pmPid: num(data.pmPid) || 0,
+      message: data.denied
+        ? 'Permissão recusada no Windows. O launcher segue aberto; só o FPS fica sem medição.'
+        : 'Não deu p/ permitir a medição agora. O launcher segue aberto.' };
+  }
+  return { ok: true, denied: false, group: data.group || '',
+    pmPid: num(data.pmPid) || 0,
+    message: num(data.pmPid)
+      ? 'Medição permitida: medindo o FPS desta sessão.'
+      : 'Medição permitida. Se o FPS não aparecer, saia e entre no Windows uma vez.' };
+}
+
 module.exports = {
+  buildElevatedCaptureCommand,
+  parseElevationMarker,
   parsePresentMonCsv,
   summarizeFrames,
   rollingFps,
