@@ -5,6 +5,7 @@ const pairs = text => text.split(',').map(p => p.split('='));
 for (const [name, channel] of pairs(
   'getState=state:get,rescan=library:rescan,launch=game:launch,'
   + 'installGame=game:install,setCover=game:set-cover,removeGame=game:remove,'
+  + 'excludeGame=game:exclude,restoreExcluded=game:restore-excluded,'
   + 'addManual=game:add-manual,addGameFolder=game:add-folder,'
   + 'removeGameFolder=game:remove-folder,toggleFavorite=game:favorite,'
   + 'saveSettings=settings:save,requestFpsElevation=fps:request-elevation,'
